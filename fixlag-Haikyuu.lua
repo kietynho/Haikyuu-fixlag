@@ -2,11 +2,10 @@
     fixlag-Haikyuu.lua
     LocalScript → StarterPlayer > StarterPlayerScripts
 
-    Mục tiêu: tăng FPS, giảm tải khi treo (AFK)
-    - Chỉ ẩn visual (LocalTransparencyModifier)
-    - Tắt particle / beam / trail / post-effect / sound
-    - Không Destroy BasePart → NPC + ProximityPrompt vẫn dùng được
-    - Không quét GetDescendants định kỳ → hết giật
+    - Ẩn visual thế giới để tăng FPS
+    - Không đụng NPC / ProximityPrompt / ClickDetector
+    - Script giao quà sự kiện Blox Fruits vẫn chạy bình thường
+    - Không Destroy, không quét nặng định kỳ
 ]]
 
 local Players = game:GetService("Players")
@@ -22,13 +21,13 @@ local CONFIG = {
     StartEnabled = true,
     AfkAfterSeconds = 60,
 
-    HideWorldParts = true,          -- ẩn part (giữ collision + prompt)
+    HideWorldParts = true,          -- ẩn part trang trí (giữ collision)
     HideTextures = true,
-    HideWorldBoards = true,         -- Billboard / SurfaceGui
-    DisableVisualEffects = true,    -- particle, beam, trail, fire...
+    HideWorldBoards = false,        -- tắt mặc định để khỏi phá NPC/event UI
+    DisableVisualEffects = true,
     MuteWorldSounds = true,
     HideSkyAndClouds = true,
-    DisablePostEffects = true,      -- Bloom, Blur, ColorCorrection...
+    DisablePostEffects = true,
 }
 
 local enabled = false
@@ -41,9 +40,41 @@ local function isCharacterObject(inst)
     return currentCharacter and inst:IsDescendantOf(currentCharacter)
 end
 
+-- bảo vệ NPC + object tương tác
+local function isInteractiveOrNPC(inst)
+    if not inst then return true end
+
+    -- ProximityPrompt / ClickDetector
+    if inst:IsA("ProximityPrompt") or inst:IsA("ClickDetector") then
+        return true
+    end
+
+    -- part đang chứa prompt
+    if inst:IsA("BasePart") or inst:IsA("MeshPart") then
+        if inst:FindFirstChildOfClass("ProximityPrompt")
+            or inst:FindFirstChildOfClass("ClickDetector") then
+            return true
+        end
+    end
+
+    -- Model có Humanoid = NPC
+    local model = inst:FindFirstAncestorOfClass("Model")
+    if model and model:FindFirstChildOfClass("Humanoid") then
+        return true
+    end
+
+    -- chính nó là Humanoid
+    if inst:IsA("Humanoid") then
+        return true
+    end
+
+    return false
+end
+
 local function isProtected(inst)
     if not inst or not inst.Parent then return true end
     if isCharacterObject(inst) then return true end
+    if isInteractiveOrNPC(inst) then return true end
     if inst == workspace.CurrentCamera then return true end
     if inst:IsA("Terrain") then return true end
     if inst:IsA("LuaSourceContainer") then return true end
@@ -75,7 +106,6 @@ end
 local function applyToInstance(inst)
     if not enabled or isProtected(inst) then return end
 
-    -- Part chỉ ẩn, không Destroy → NPC + Prompt vẫn hoạt động
     if CONFIG.HideWorldParts and (inst:IsA("BasePart") or inst:IsA("MeshPart")) then
         saveAndSet(inst, "LocalTransparencyModifier", 1)
     end
@@ -164,7 +194,6 @@ local function setEnabled(val)
         return
     end
 
-    -- chỉ quét 1 lần khi bật
     for _, inst in ipairs(workspace:GetDescendants()) do
         applyToInstance(inst)
     end
@@ -174,7 +203,6 @@ local function setEnabled(val)
     hideSky()
 end
 
--- object mới xuất hiện → xử lý ngay (rất nhẹ)
 connections.descendantAdded = workspace.DescendantAdded:Connect(function(inst)
     if enabled then
         task.defer(applyToInstance, inst)
@@ -201,7 +229,6 @@ end)
 connections.characterAdded = player.CharacterAdded:Connect(function(char)
     currentCharacter = char
     if enabled then
-        -- chỉ cần re-apply nhanh, không full scan nặng
         task.defer(function()
             for _, inst in ipairs(workspace:GetDescendants()) do
                 applyToInstance(inst)
@@ -297,7 +324,6 @@ toggle.Activated:Connect(function()
     refresh()
 end)
 
--- FPS
 local frameCount, fpsElapsed = 0, 0
 connections.renderStats = RunService.RenderStepped:Connect(function(dt)
     frameCount += 1
@@ -321,7 +347,6 @@ connections.renderStats = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
--- AFK status
 local statusElapsed = 0
 connections.statusUpdate = RunService.Heartbeat:Connect(function(dt)
     statusElapsed += dt
