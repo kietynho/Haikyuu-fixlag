@@ -2,11 +2,10 @@
     fixlag-Haikyuu-Nuke.lua
     LocalScript → StarterPlayer > StarterPlayerScripts
 
-    - Part / MeshPart: chỉ ẩn (LocalTransparencyModifier), giữ collision
-    - Effect / Sound / Decal / Texture / Board: Destroy
-    - Không đụng Script / LocalScript / ModuleScript
-    - Quét lại định kỳ chống script fixlag khác
-    - Restore được khi tắt
+    - Part/MeshPart: chỉ ẩn (LocalTransparencyModifier), giữ collision
+    - Effect/Sound/Decal/Texture/Board: Destroy
+    - Không đụng Script/LocalScript/ModuleScript
+    - Quét nhẹ thường xuyên + full scan thưa để hết giật
 ]]
 
 local Players = game:GetService("Players")
@@ -21,11 +20,14 @@ local playerGui = player:WaitForChild("PlayerGui")
 local CONFIG = {
     StartEnabled = true,
     AfkAfterSeconds = 60,
-    NukeInterval = 0.35,        -- quét lại mỗi X giây
+
+    -- quét
+    LightInterval = 2,        -- chỉ re-hide part (nhẹ)
+    FullInterval = 5,         -- full Destroy scan (thưa)
     DestroyEffects = true,
     DestroyGuis = true,
     DestroySounds = true,
-    ClearTerrain = false,       -- true = Terrain:Clear() (mạnh, có thể giật)
+    ClearTerrain = false,
     HideSky = true,
 }
 
@@ -34,7 +36,8 @@ local lastInputAt = os.clock()
 local saved = {}
 local connections = {}
 local currentCharacter = player.Character
-local lastNuke = 0
+local lastLight = 0
+local lastFull = 0
 
 local function isCharacterObject(inst)
     return currentCharacter and inst:IsDescendantOf(currentCharacter)
@@ -71,7 +74,6 @@ local function saveAndSet(inst, prop, val)
     end)
 end
 
--- chỉ Destroy đồ trang trí / effect (không ảnh hưởng đứng)
 local function shouldDestroy(inst)
     if isProtected(inst) then return false end
 
@@ -103,18 +105,27 @@ local function shouldDestroy(inst)
     return false
 end
 
--- part chỉ ẩn, giữ CanCollide
 local function hidePart(inst)
     if isProtected(inst) then return end
     if not (inst:IsA("BasePart") or inst:IsA("MeshPart")) then return end
     saveAndSet(inst, "LocalTransparencyModifier", 1)
 end
 
-local function nukeOnce()
+-- quét nhẹ: chỉ re-hide part (rất ít tốn)
+local function lightPass()
+    if not enabled then return end
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("BasePart") or inst:IsA("MeshPart") then
+            hidePart(inst)
+        end
+    end
+end
+
+-- full scan: Destroy + hide + lighting
+local function fullPass()
     if not enabled then return end
 
     local toKill = {}
-
     for _, inst in ipairs(workspace:GetDescendants()) do
         if shouldDestroy(inst) then
             table.insert(toKill, inst)
@@ -129,7 +140,6 @@ local function nukeOnce()
         end)
     end
 
-    -- Lighting effects
     for _, inst in ipairs(Lighting:GetDescendants()) do
         if inst:IsA("BloomEffect")
             or inst:IsA("BlurEffect")
@@ -192,19 +202,27 @@ local function setEnabled(val)
         restoreAll()
         return
     end
-    nukeOnce()
-    lastNuke = os.clock()
+    fullPass()
+    lastFull = os.clock()
+    lastLight = os.clock()
 end
 
--- quét định kỳ chống script khác
+-- heartbeat: light thường xuyên, full thưa
 connections.heartbeat = RunService.Heartbeat:Connect(function()
     if not enabled then return end
-    if os.clock() - lastNuke >= CONFIG.NukeInterval then
-        nukeOnce()
-        lastNuke = os.clock()
+    local now = os.clock()
+
+    if now - lastFull >= CONFIG.FullInterval then
+        fullPass()
+        lastFull = now
+        lastLight = now
+    elseif now - lastLight >= CONFIG.LightInterval then
+        lightPass()
+        lastLight = now
     end
 end)
 
+-- object mới → xử lý ngay (không đợi interval)
 connections.descendantAdded = workspace.DescendantAdded:Connect(function(inst)
     if not enabled then return end
     task.defer(function()
@@ -240,7 +258,7 @@ end)
 connections.characterAdded = player.CharacterAdded:Connect(function(char)
     currentCharacter = char
     if enabled then
-        task.defer(nukeOnce)
+        task.defer(fullPass)
     end
 end)
 
