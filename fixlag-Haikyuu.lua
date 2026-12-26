@@ -1,11 +1,12 @@
 --[[
-    fixlag-Haikyuu-Nuke.lua
+    fixlag-Haikyuu.lua
     LocalScript → StarterPlayer > StarterPlayerScripts
 
-    - Part/MeshPart: chỉ ẩn (LocalTransparencyModifier), giữ collision
-    - Effect/Sound/Decal/Texture/Board: Destroy
-    - Không đụng Script/LocalScript/ModuleScript
-    - Quét nhẹ thường xuyên + full scan thưa để hết giật
+    Mục tiêu: tăng FPS, giảm tải khi treo (AFK)
+    - Chỉ ẩn visual (LocalTransparencyModifier)
+    - Tắt particle / beam / trail / post-effect / sound
+    - Không Destroy BasePart → NPC + ProximityPrompt vẫn dùng được
+    - Không quét GetDescendants định kỳ → hết giật
 ]]
 
 local Players = game:GetService("Players")
@@ -21,14 +22,13 @@ local CONFIG = {
     StartEnabled = true,
     AfkAfterSeconds = 60,
 
-    -- quét
-    LightInterval = 2,        -- chỉ re-hide part (nhẹ)
-    FullInterval = 5,         -- full Destroy scan (thưa)
-    DestroyEffects = true,
-    DestroyGuis = true,
-    DestroySounds = true,
-    ClearTerrain = false,
-    HideSky = true,
+    HideWorldParts = true,          -- ẩn part (giữ collision + prompt)
+    HideTextures = true,
+    HideWorldBoards = true,         -- Billboard / SurfaceGui
+    DisableVisualEffects = true,    -- particle, beam, trail, fire...
+    MuteWorldSounds = true,
+    HideSkyAndClouds = true,
+    DisablePostEffects = true,      -- Bloom, Blur, ColorCorrection...
 }
 
 local enabled = false
@@ -36,8 +36,6 @@ local lastInputAt = os.clock()
 local saved = {}
 local connections = {}
 local currentCharacter = player.Character
-local lastLight = 0
-local lastFull = 0
 
 local function isCharacterObject(inst)
     return currentCharacter and inst:IsDescendantOf(currentCharacter)
@@ -47,12 +45,12 @@ local function isProtected(inst)
     if not inst or not inst.Parent then return true end
     if isCharacterObject(inst) then return true end
     if inst == workspace.CurrentCamera then return true end
-    if inst:IsA("Terrain") then return not CONFIG.ClearTerrain end
+    if inst:IsA("Terrain") then return true end
     if inst:IsA("LuaSourceContainer") then return true end
     if inst:IsA("Script") or inst:IsA("LocalScript") or inst:IsA("ModuleScript") then return true end
 
-    local playerScripts = player:FindFirstChild("PlayerScripts")
-    if playerScripts and inst:IsDescendantOf(playerScripts) then return true end
+    local ps = player:FindFirstChild("PlayerScripts")
+    if ps and inst:IsDescendantOf(ps) then return true end
     if inst:IsDescendantOf(playerGui) then return true end
 
     return false
@@ -74,10 +72,23 @@ local function saveAndSet(inst, prop, val)
     end)
 end
 
-local function shouldDestroy(inst)
-    if isProtected(inst) then return false end
+local function applyToInstance(inst)
+    if not enabled or isProtected(inst) then return end
 
-    if CONFIG.DestroyEffects and (
+    -- Part chỉ ẩn, không Destroy → NPC + Prompt vẫn hoạt động
+    if CONFIG.HideWorldParts and (inst:IsA("BasePart") or inst:IsA("MeshPart")) then
+        saveAndSet(inst, "LocalTransparencyModifier", 1)
+    end
+
+    if CONFIG.HideTextures and (inst:IsA("Decal") or inst:IsA("Texture")) then
+        saveAndSet(inst, "Transparency", 1)
+    end
+
+    if CONFIG.HideWorldBoards and (inst:IsA("BillboardGui") or inst:IsA("SurfaceGui")) then
+        saveAndSet(inst, "Enabled", false)
+    end
+
+    if CONFIG.DisableVisualEffects and (
         inst:IsA("ParticleEmitter")
         or inst:IsA("Beam")
         or inst:IsA("Trail")
@@ -87,92 +98,41 @@ local function shouldDestroy(inst)
         or inst:IsA("Explosion")
         or inst:IsA("ForceField")
     ) then
-        return true
+        saveAndSet(inst, "Enabled", false)
     end
 
-    if CONFIG.DestroyGuis and (inst:IsA("BillboardGui") or inst:IsA("SurfaceGui")) then
-        return true
+    if CONFIG.MuteWorldSounds and inst:IsA("Sound") then
+        saveAndSet(inst, "Volume", 0)
     end
 
-    if CONFIG.DestroySounds and inst:IsA("Sound") then
-        return true
+    if CONFIG.HideSkyAndClouds and inst:IsA("Clouds") then
+        saveAndSet(inst, "Enabled", false)
     end
 
-    if inst:IsA("Decal") or inst:IsA("Texture") or inst:IsA("SpecialMesh") then
-        return true
-    end
-
-    return false
-end
-
-local function hidePart(inst)
-    if isProtected(inst) then return end
-    if not (inst:IsA("BasePart") or inst:IsA("MeshPart")) then return end
-    saveAndSet(inst, "LocalTransparencyModifier", 1)
-end
-
--- quét nhẹ: chỉ re-hide part (rất ít tốn)
-local function lightPass()
-    if not enabled then return end
-    for _, inst in ipairs(workspace:GetDescendants()) do
-        if inst:IsA("BasePart") or inst:IsA("MeshPart") then
-            hidePart(inst)
-        end
+    if CONFIG.DisablePostEffects and (
+        inst:IsA("BloomEffect")
+        or inst:IsA("BlurEffect")
+        or inst:IsA("ColorCorrectionEffect")
+        or inst:IsA("DepthOfFieldEffect")
+        or inst:IsA("SunRaysEffect")
+        or inst:IsA("Atmosphere")
+    ) then
+        saveAndSet(inst, "Enabled", false)
     end
 end
 
--- full scan: Destroy + hide + lighting
-local function fullPass()
-    if not enabled then return end
-
-    local toKill = {}
-    for _, inst in ipairs(workspace:GetDescendants()) do
-        if shouldDestroy(inst) then
-            table.insert(toKill, inst)
-        elseif inst:IsA("BasePart") or inst:IsA("MeshPart") then
-            hidePart(inst)
-        end
-    end
-
-    for _, inst in ipairs(toKill) do
-        pcall(function()
-            inst:Destroy()
-        end)
-    end
-
-    for _, inst in ipairs(Lighting:GetDescendants()) do
-        if inst:IsA("BloomEffect")
-            or inst:IsA("BlurEffect")
-            or inst:IsA("ColorCorrectionEffect")
-            or inst:IsA("DepthOfFieldEffect")
-            or inst:IsA("SunRaysEffect")
-            or inst:IsA("Atmosphere")
-            or inst:IsA("Clouds")
-        then
+local function hideSky()
+    if not CONFIG.HideSkyAndClouds then return end
+    for _, child in ipairs(Lighting:GetChildren()) do
+        if child:IsA("Sky") then
+            saved[child] = saved[child] or {}
+            if saved[child].__Parent == nil then
+                saved[child].__Parent = child.Parent
+            end
             pcall(function()
-                inst:Destroy()
+                child.Parent = nil
             end)
         end
-    end
-
-    if CONFIG.HideSky then
-        for _, child in ipairs(Lighting:GetChildren()) do
-            if child:IsA("Sky") then
-                saved[child] = saved[child] or {}
-                if saved[child].__Parent == nil then
-                    saved[child].__Parent = child.Parent
-                end
-                pcall(function()
-                    child.Parent = nil
-                end)
-            end
-        end
-    end
-
-    if CONFIG.ClearTerrain and workspace:FindFirstChildOfClass("Terrain") then
-        pcall(function()
-            workspace.Terrain:Clear()
-        end)
     end
 end
 
@@ -198,48 +158,33 @@ end
 
 local function setEnabled(val)
     enabled = val
+
     if not enabled then
         restoreAll()
         return
     end
-    fullPass()
-    lastFull = os.clock()
-    lastLight = os.clock()
+
+    -- chỉ quét 1 lần khi bật
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        applyToInstance(inst)
+    end
+    for _, inst in ipairs(Lighting:GetDescendants()) do
+        applyToInstance(inst)
+    end
+    hideSky()
 end
 
--- heartbeat: light thường xuyên, full thưa
-connections.heartbeat = RunService.Heartbeat:Connect(function()
-    if not enabled then return end
-    local now = os.clock()
-
-    if now - lastFull >= CONFIG.FullInterval then
-        fullPass()
-        lastFull = now
-        lastLight = now
-    elseif now - lastLight >= CONFIG.LightInterval then
-        lightPass()
-        lastLight = now
-    end
-end)
-
--- object mới → xử lý ngay (không đợi interval)
+-- object mới xuất hiện → xử lý ngay (rất nhẹ)
 connections.descendantAdded = workspace.DescendantAdded:Connect(function(inst)
-    if not enabled then return end
-    task.defer(function()
-        if shouldDestroy(inst) then
-            pcall(function()
-                inst:Destroy()
-            end)
-        elseif inst:IsA("BasePart") or inst:IsA("MeshPart") then
-            hidePart(inst)
-        end
-    end)
+    if enabled then
+        task.defer(applyToInstance, inst)
+    end
 end)
 
 connections.lightingAdded = Lighting.DescendantAdded:Connect(function(inst)
     if not enabled then return end
     task.defer(function()
-        if inst:IsA("Sky") and CONFIG.HideSky then
+        if inst:IsA("Sky") and CONFIG.HideSkyAndClouds then
             saved[inst] = saved[inst] or {}
             if saved[inst].__Parent == nil then
                 saved[inst].__Parent = inst.Parent
@@ -248,9 +193,7 @@ connections.lightingAdded = Lighting.DescendantAdded:Connect(function(inst)
                 inst.Parent = nil
             end)
         else
-            pcall(function()
-                inst:Destroy()
-            end)
+            applyToInstance(inst)
         end
     end)
 end)
@@ -258,7 +201,12 @@ end)
 connections.characterAdded = player.CharacterAdded:Connect(function(char)
     currentCharacter = char
     if enabled then
-        task.defer(fullPass)
+        -- chỉ cần re-apply nhanh, không full scan nặng
+        task.defer(function()
+            for _, inst in ipairs(workspace:GetDescendants()) do
+                applyToInstance(inst)
+            end
+        end)
     end
 end)
 
@@ -272,14 +220,14 @@ connections.inputEnded = UserInputService.InputEnded:Connect(registerActivity)
 
 -- GUI
 local gui = Instance.new("ScreenGui")
-gui.Name = "HaikyuuNuke"
+gui.Name = "HaikyuuFixLag"
 gui.ResetOnSpawn = false
 gui.Parent = playerGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(260, 132)
+panel.Size = UDim2.fromOffset(248, 132)
 panel.Position = UDim2.new(0, 16, 0, 16)
-panel.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
 panel.BackgroundTransparency = 0.08
 panel.BorderSizePixel = 0
 panel.Parent = gui
@@ -290,8 +238,8 @@ title.Size = UDim2.new(1, -16, 0, 24)
 title.Position = UDim2.fromOffset(8, 5)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
-title.Text = "HAIKYUU | NUKE FIXLAG"
-title.TextColor3 = Color3.fromRGB(255, 230, 230)
+title.Text = "HAIKYUU | SUPER FIXLAG"
+title.TextColor3 = Color3.fromRGB(245, 245, 255)
 title.TextSize = 12
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = panel
@@ -337,8 +285,11 @@ status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = panel
 
 local function refresh()
-    toggle.Text = enabled and "NUKE ON | CLICK TO STOP" or "NUKE OFF | CLICK TO ENABLE"
-    toggle.BackgroundColor3 = enabled and Color3.fromRGB(180, 55, 55) or Color3.fromRGB(70, 80, 100)
+    toggle.Text = enabled and "WORLD HIDDEN | CLICK TO RESTORE"
+        or "CHARACTER ONLY | CLICK TO ENABLE"
+    toggle.BackgroundColor3 = enabled
+        and Color3.fromRGB(40, 145, 105)
+        or Color3.fromRGB(75, 85, 105)
 end
 
 toggle.Activated:Connect(function()
@@ -346,6 +297,7 @@ toggle.Activated:Connect(function()
     refresh()
 end)
 
+-- FPS
 local frameCount, fpsElapsed = 0, 0
 connections.renderStats = RunService.RenderStepped:Connect(function(dt)
     frameCount += 1
@@ -369,6 +321,7 @@ connections.renderStats = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
+-- AFK status
 local statusElapsed = 0
 connections.statusUpdate = RunService.Heartbeat:Connect(function(dt)
     statusElapsed += dt
