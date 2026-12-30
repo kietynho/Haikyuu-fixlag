@@ -1,27 +1,33 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v3)
-    - Tween bay thật (adz part + Heartbeat)
-    - Đánh từ trên cao 20 studs bằng HRP swap 1-2 frame
-    - Súng: aim camera + reset cooldown WeaponData + invoke Activated
-    - Auto Buy Chip / Auto Start Raid: bay tới đích rồi gọi remote
+    Haikyuu-raid.lua — Raid ONLY (v5)
+    - Load UI trực tiếp từ raw GitHub (không cần file local)
+    - KHÔNG dùng PlatformStand -> không bao giờ kẹt khi tắt/xóa script
+    - Ghim HRP vào adzPart ở cả Stepped + Heartbeat
+    - findRaidNpc() quét nhiều path, getCFrameOf() không dùng GetPivot
+    - Auto Buy Chip: bay tới NPC rồi thử nhiều tổ hợp remote
+    - Nút "Test Find NPC" để debug vị trí NPC
 ========================================================
 ]]
 
--- ===== LOAD UI =====
+-- ===== LOAD UI TỪ RAW GITHUB =====
+local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
+
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
 	local ok, res = pcall(function()
-		if readfile and isfile and isfile("Raid-UI.lua") then
-			return loadstring(readfile("Raid-UI.lua"))()
-		elseif readfile then
-			return loadstring(readfile("Raid-UI"))()
-		end
+		return loadstring(game:HttpGet(UI_URL))()
 	end)
-	if ok and res then UI = res else
-		UI = loadstring(game:HttpGet("https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"))()
+	if ok and res then
+		UI = res
+	else
+		warn("[Haikyuu-raid] Không load được UI từ URL: " .. tostring(res))
+		return
 	end
 end
+
+-- ===== CLEANUP PREVIOUS INSTANCE =====
+if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 
 -- ===== SERVICES =====
 local Players             = game:GetService("Players")
@@ -49,14 +55,15 @@ local State = {
 	SelectChip    = "Flame",
 	SelectWeapon  = "Auto: Melee",
 	RaidMobRadius = 350,
-	FollowHeight  = 20,   -- studs above enemy
-	MoveMode      = "none", -- none | tween | follow
+	FollowHeight  = 20,
+	MoveMode      = "none",   -- none | tween | follow
 	Tweening      = false,
 	Attacking     = false,
 	FollowEnemy   = nil,
 }
 
 local Window
+local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 
 -- ===== SAFE POSITIONS =====
 local SafePositions = {}
@@ -71,7 +78,7 @@ do
 	end
 end
 
--- ===== ADZ + HITBOX PARTS =====
+-- ===== PARTS =====
 local adzPart = Workspace:FindFirstChild("adz")
 if adzPart then adzPart:Destroy() end
 adzPart = Instance.new("Part")
@@ -88,6 +95,7 @@ attackHitbox.Parent = Workspace
 
 local adzTween = nil
 
+-- ===== HELPERS =====
 local function getTPPos(pos)
 	local best, bestDist = pos, math.huge
 	for _, sp in ipairs(SafePositions) do
@@ -103,51 +111,84 @@ local function getCharHRP()
 	return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
 end
 
--- ===== MOVE MODE =====
 local function setMoveMode(mode)
-	if State.MoveMode == "none" and mode ~= "none" then
-		local char, hrp, hum = getCharHRP()
-		if hum then hum.PlatformStand = true end
-		if char then
-			for _, c in pairs(char:GetChildren()) do
-				if c:IsA("BasePart") then c.CanCollide = false end
-			end
-		end
-		if hrp then adzPart.CFrame = hrp.CFrame end
-	elseif State.MoveMode ~= "none" and mode == "none" then
-		local char, hrp, hum = getCharHRP()
-		if hum then hum.PlatformStand = false end
-		if char then
-			for _, c in pairs(char:GetChildren()) do
-				if c:IsA("BasePart") then c.CanCollide = true end
-			end
-		end
-	end
 	State.MoveMode = mode
 end
 
--- ===== HEARTBEAT: đồng bộ HRP theo adz + follow enemy =====
+local function stopFollow()
+	State.FollowEnemy = nil
+	if State.MoveMode == "follow" then setMoveMode("none") end
+end
+
+-- ===== CLEANUP =====
+local function cleanupCharacterState()
+	pcall(function()
+		State.MoveMode = "none"
+		State.Tweening = false
+		State.Attacking = false
+		State.FollowEnemy = nil
+		if adzTween then
+			pcall(function() adzTween:Cancel() end)
+			adzTween = nil
+		end
+		local char = LocalPlayer.Character
+		if char then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then pcall(function() hum.PlatformStand = false end) end
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				pcall(function()
+					hrp.Velocity = Vector3.zero
+					hrp.AssemblyLinearVelocity = Vector3.zero
+				end)
+			end
+		end
+	end)
+end
+_G.HaikyuuRaidCleanup = cleanupCharacterState
+
+-- ===== HEARTBEAT: follow + lock HRP (NO PlatformStand) =====
+local function lockHRPToAdz()
+	if State.MoveMode == "none" or State.Attacking then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	hrp.CFrame = adzPart.CFrame
+	hrp.Velocity = Vector3.zero
+	hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
+RunService.Stepped:Connect(lockHRPToAdz)
+
 RunService.Heartbeat:Connect(function(dt)
 	if not adzPart or not adzPart.Parent then return end
 	local char, hrp, hum = getCharHRP()
 	if not char or not hrp then return end
 
-	if State.MoveMode ~= "none" then
-		if not State.Tweening then
-			if State.FollowEnemy and hasParts(State.FollowEnemy) and State.FollowEnemy.Humanoid.Health > 0 then
-				local target = State.FollowEnemy.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0)
-				adzPart.CFrame = adzPart.CFrame:Lerp(target, math.clamp(dt * 10, 0, 1))
-			end
+	if State.MoveMode ~= "none" and not State.Tweening then
+		if State.FollowEnemy and hasParts(State.FollowEnemy) and State.FollowEnemy.Humanoid.Health > 0 then
+			local target = State.FollowEnemy.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0)
+			adzPart.CFrame = adzPart.CFrame:Lerp(target, math.clamp(dt * 10, 0, 1))
 		end
-		if not State.Attacking then
-			hrp.CFrame = adzPart.CFrame
-			hrp.Velocity = Vector3.zero
-		end
+	end
+
+	if State.MoveMode ~= "none" and not State.Attacking then
+		hrp.CFrame = adzPart.CFrame
+		hrp.Velocity = Vector3.zero
+		hrp.AssemblyLinearVelocity = Vector3.zero
 	end
 end)
 
--- ===== TWEEN BAY (thật sự) =====
-local function tweenTo(cframe, speed)
+-- ===== TWEEN =====
+local function isPurposeOff(purpose)
+	if purpose == "buyChip"   then return not State.AutoBuyChip end
+	if purpose == "startRaid" then return not State.AutoStartRaid end
+	if purpose == "autoRaid"  then return not State.AutoRaid end
+	return false
+end
+
+local function tweenTo(cframe, speed, purpose)
 	local char, hrp = getCharHRP()
 	if not hrp then return end
 	speed = speed or 250
@@ -157,7 +198,7 @@ local function tweenTo(cframe, speed)
 
 	local safe = getTPPos(cframe.Position)
 	if dist > 1500 and (cframe.Position - safe).Magnitude + 300 < dist then
-		tweenTo(CFrame.new(safe), speed)
+		tweenTo(CFrame.new(safe), speed, purpose)
 		char, hrp = getCharHRP()
 		if not hrp then return end
 		dist = (hrp.Position - cframe.Position).Magnitude
@@ -175,7 +216,16 @@ local function tweenTo(cframe, speed)
 	local done = false
 	local conn = adzTween.Completed:Connect(function() done = true end)
 	local t0 = tick()
-	while not done and tick() - t0 < dur + 3 do task.wait() end
+	while not done and tick() - t0 < dur + 3 do
+		if purpose and isPurposeOff(purpose) then
+			if adzTween then pcall(function() adzTween:Cancel() end) end
+			if conn then pcall(function() conn:Disconnect() end) end
+			State.Tweening = false
+			setMoveMode("none")
+			return
+		end
+		task.wait()
+	end
 	if conn then pcall(function() conn:Disconnect() end) end
 
 	char, hrp = getCharHRP()
@@ -190,13 +240,8 @@ local function followEnemy(enemy)
 	local _, hrp = getCharHRP()
 	if not hrp then return end
 	State.FollowEnemy = enemy
-	if State.MoveMode == "none" then setMoveMode("follow") else State.MoveMode = "follow" end
+	setMoveMode("follow")
 	adzPart.CFrame = hrp.CFrame
-end
-
-local function stopFollow()
-	State.FollowEnemy = nil
-	if State.MoveMode == "follow" then setMoveMode("none") end
 end
 
 -- ===== WEAPON =====
@@ -265,7 +310,7 @@ local function autoHaki()
 	if char and not char:FindFirstChild("HasBuso") then invoke("Buso") end
 end
 
--- ===== GUN DEEP FIRE =====
+-- ===== GUN =====
 local function resetGunCooldown(tool)
 	pcall(function()
 		local modules = ReplicatedStorage:FindFirstChild("Modules")
@@ -291,16 +336,12 @@ local function fireGunAt(enemy, tool)
 	cam.CFrame = CFrame.new(camPos, camPos + dir)
 
 	resetGunCooldown(tool)
-
-	-- 1) Invoke Activated connections trực tiếp (bỏ qua debounce client-side)
 	pcall(function()
 		for _, conn in pairs(getconnections(tool.Activated)) do
 			if conn.Function then pcall(conn.Function) end
 		end
 	end)
-	-- 2) Activate
 	pcall(function() tool:Activate() end)
-	-- 3) Bắn chuột tại screen pos của quái
 	local screenPos, onScreen = cam:WorldToScreenPoint(targetPos)
 	if onScreen then
 		pcall(function()
@@ -310,13 +351,12 @@ local function fireGunAt(enemy, tool)
 	end
 end
 
--- ===== ATTACK FROM ABOVE =====
+-- ===== ATTACK =====
 local function attackMobFromAbove(enemy)
 	if not hasParts(enemy) or enemy.Humanoid.Health <= 0 then return end
 	local char, hrp = getCharHRP()
 	if not hrp then return end
 
-	-- Đảm bảo adz đang ở trên đầu quái
 	if State.MoveMode == "none" then setMoveMode("follow") end
 	State.FollowEnemy = enemy
 
@@ -326,20 +366,18 @@ local function attackMobFromAbove(enemy)
 	local tool = char:FindFirstChildOfClass("Tool")
 	if not tool then return end
 
-	if tool.ToolTip == "Gun" then
-		fireGunAt(enemy, tool)
-		return
-	end
+	if tool.ToolTip == "Gun" then fireGunAt(enemy, tool); return end
 
-	-- HRP swap: tạo part sát hitbox, nhảy xuống 1-2 frame, M1, quay về +20Y
 	State.Attacking = true
 	local safeCF = adzPart.CFrame
 	attackHitbox.CFrame = enemy.HumanoidRootPart.CFrame * CFrame.new(0, 0, 2)
 	hrp.CFrame = attackHitbox.CFrame
+	hrp.Velocity = Vector3.zero
 	task.wait(0.03)
 	pcall(function() tool:Activate() end)
 	task.wait(0.03)
 	hrp.CFrame = safeCF
+	hrp.Velocity = Vector3.zero
 	State.Attacking = false
 end
 
@@ -372,15 +410,9 @@ end
 
 local function checkFruitInventory()
 	local bp = LocalPlayer:FindFirstChild("Backpack")
-	if bp then
-		for _, c in pairs(bp:GetChildren()) do if c.Name:lower():find("fruit") then return true end end
-	end
+	if bp then for _, c in pairs(bp:GetChildren()) do if c.Name:lower():find("fruit") then return true end end end
 	local char = LocalPlayer.Character
-	if char then
-		for _, c in pairs(char:GetChildren()) do
-			if c:IsA("Tool") and c.Name:lower():find("fruit") then return true end
-		end
-	end
+	if char then for _, c in pairs(char:GetChildren()) do if c:IsA("Tool") and c.Name:lower():find("fruit") then return true end end end
 	return false
 end
 
@@ -396,15 +428,20 @@ do
 	State.SelectChip = raidList[1]
 end
 
--- ===== CFrame helper =====
+-- ===== CFrame helper (no GetPivot) =====
 local function getCFrameOf(obj)
 	if not obj then return nil end
 	if obj:IsA("BasePart") then return obj.CFrame end
 	if obj:IsA("Model") then
-		local ok, pivot = pcall(function() return obj:GetPivot() end)
-		if ok and pivot then return pivot end
-		local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head") or obj.PrimaryPart
-		if root then return root.CFrame end
+		for _, name in ipairs({ "HumanoidRootPart", "Head", "UpperTorso", "Torso", "Main", "Root", "Center" }) do
+			local part = obj:FindFirstChild(name, true)
+			if part and part:IsA("BasePart") then return part.CFrame end
+		end
+		if obj.PrimaryPart then return obj.PrimaryPart.CFrame end
+		for _, child in ipairs(obj:GetDescendants()) do
+			if child:IsA("BasePart") then return child.CFrame end
+		end
+		return nil
 	end
 	return nil
 end
@@ -413,24 +450,21 @@ end
 local function findRaidSummon()
 	local map = Workspace:FindFirstChild("Map")
 	if map then
-		local ci = map:FindFirstChild("CircleIsland")
-		if ci then
-			local s = ci:FindFirstChild("RaidSummon2") or ci:FindFirstChild("RaidSummon")
-			if s then return s end
-		end
-		local bc = map:FindFirstChild("Boat Castle") or map:FindFirstChild("BoatCastle")
-		if bc then
-			local s = bc:FindFirstChild("RaidSummon2") or bc:FindFirstChild("RaidSummon")
-			if s then return s end
-		end
-		local rd = map:FindFirstChild("Raids") or map:FindFirstChild("RaidIsland")
-		if rd then
-			local s = rd:FindFirstChild("RaidSummon2") or rd:FindFirstChild("RaidSummon")
-			if s then return s end
+		for _, path in ipairs({
+			{ "CircleIsland", "RaidSummon2" }, { "CircleIsland", "RaidSummon" },
+			{ "Boat Castle", "RaidSummon2" }, { "Boat Castle", "RaidSummon" },
+			{ "BoatCastle", "RaidSummon2" }, { "BoatCastle", "RaidSummon" },
+			{ "Raids", "RaidSummon2" }, { "RaidIsland", "RaidSummon2" },
+			{ "Jungle", "RaidSummon2" }, { "Jungle", "RaidSummon" },
+		}) do
+			local a = map:FindFirstChild(path[1])
+			local b = a and a:FindFirstChild(path[2])
+			if b then return b end
 		end
 	end
-	for _, d in pairs(Workspace:GetDescendants()) do
-		if d.Name == "RaidSummon2" or d.Name == "RaidSummon" then return d end
+	for _, name in ipairs({ "RaidSummon2", "RaidSummon" }) do
+		local found = Workspace:FindFirstChild(name, true)
+		if found then return found end
 	end
 	return nil
 end
@@ -462,51 +496,140 @@ local function getSummonClickDetector(summonModel)
 	return nil
 end
 
+-- ===== FIND RAID NPC =====
 local function findRaidNpc()
-	for _, d in pairs(Workspace:GetDescendants()) do
-		if (d.Name == "RaidsNpc" or d.Name == "RaidNpc" or d.Name == "Raid NPC") and (d:IsA("Model") or d:IsA("BasePart")) then
-			return d
+	local names = {
+		"RaidsNpc", "RaidNpc", "Raid NPC", "Raids NPC",
+		"RaidDealer", "ChipDealer", "RaidChipDealer",
+		"RaidMerchant", "RaidShop",
+	}
+	local candidates = {}
+	local seen = {}
+
+	local function addCandidate(obj)
+		if obj and (obj:IsA("Model") or obj:IsA("BasePart")) and not seen[obj] then
+			seen[obj] = true
+			table.insert(candidates, obj)
 		end
 	end
-	return nil
-end
 
--- ===== FLOW: BUY CHIP =====
-local function buyChipFlow()
-	local chipName = State.SelectChip
-	-- Bay tới NPC hoặc button (nếu NPC không có)
-	local target = findRaidNpc() or findRaidSummon()
-	local cf = getCFrameOf(target)
-	if cf then
-		tweenTo(cf * CFrame.new(0, 3, 0), 250)
-		task.wait(0.3)
+	local map = Workspace:FindFirstChild("Map")
+	if map then
+		for _, islandName in ipairs({ "CircleIsland", "Boat Castle", "BoatCastle", "Raids", "RaidIsland", "Jungle", "PirateVillage", "Desert" }) do
+			local island = map:FindFirstChild(islandName)
+			if island then
+				for _, name in ipairs(names) do
+					addCandidate(island:FindFirstChild(name, true))
+				end
+			end
+		end
 	end
 
-	-- Thử nhiều tổ hợp remote
-	pcall(function() invoke("RaidsNpc", "Select", chipName) end)
-	task.wait(0.2)
-	pcall(function() invoke("RaidsNpc", "Buy") end)
-	task.wait(0.5)
-	if checkBalo("Special Microchip") then return true end
+	local npcsFolder = Workspace:FindFirstChild("NPCs") or Workspace:FindFirstChild("Npcs")
+	if npcsFolder then
+		for _, name in ipairs(names) do
+			addCandidate(npcsFolder:FindFirstChild(name, true))
+		end
+	end
 
-	pcall(function() invoke("RaidsNpc", "Buy", chipName) end)
-	task.wait(0.5)
-	if checkBalo("Special Microchip") then return true end
+	for _, name in ipairs(names) do
+		addCandidate(Workspace:FindFirstChild(name, true))
+	end
 
-	pcall(function() invoke("RaidsNpc", "Select", chipName) end)
-	pcall(function() invoke("RaidsNpc", "Buy", chipName) end)
-	task.wait(0.5)
-	return checkBalo("Special Microchip")
+	if #candidates == 0 then
+		for _, d in ipairs(Workspace:GetDescendants()) do
+			if d:IsA("Model") or d:IsA("BasePart") then
+				local lower = d.Name:lower()
+				if lower:find("raid") and (lower:find("npc") or lower:find("dealer") or lower:find("chip") or lower:find("merchant")) then
+					addCandidate(d)
+				end
+			end
+		end
+	end
+
+	if #candidates == 0 then return nil end
+	if #candidates == 1 then return candidates[1] end
+
+	local best, bestScore = nil, -math.huge
+	for _, cand in ipairs(candidates) do
+		local cf = getCFrameOf(cand)
+		if cf and (cf.Position.Magnitude > 10) then
+			local summon = findRaidSummon()
+			local scf = getCFrameOf(summon)
+			local score = scf and -(cf.Position - scf.Position).Magnitude or 0
+			if score > bestScore then bestScore = score; best = cand end
+		end
+	end
+	return best or candidates[1]
 end
 
--- ===== FLOW: START RAID =====
+-- ===== BUY CHIP =====
+local function tryInvokePatterns(chipName)
+	local patterns = {
+		function()
+			invoke("RaidsNpc", "Select", chipName)
+			task.wait(0.1)
+			invoke("RaidsNpc", "Buy")
+		end,
+		function()
+			invoke("RaidsNpc", "Buy", chipName)
+		end,
+		function()
+			invoke("RaidsNpc", "Select", chipName, true)
+			task.wait(0.1)
+			invoke("RaidsNpc", "Buy")
+		end,
+		function()
+			invoke("RaidsNpc", "BuyChip", chipName)
+		end,
+		function()
+			invoke("RaidsNpc", "Select", chipName)
+		end,
+	}
+	for _, fn in ipairs(patterns) do
+		pcall(fn)
+		task.wait(0.3)
+		if checkBalo("Special Microchip") then return true end
+	end
+	return false
+end
+
+local function buyChipFlow()
+	if checkBalo("Special Microchip") then return true end
+	local chipName = State.SelectChip
+
+	if tryInvokePatterns(chipName) then return true end
+
+	local npc = findRaidNpc()
+	print("[Haikyuu-raid] buyChipFlow NPC:", npc and npc:GetFullName() or "nil")
+	local cf = getCFrameOf(npc)
+	if cf and cf.Position.Magnitude > 10 then
+		print("[Haikyuu-raid] Flying to NPC at", tostring(cf.Position))
+		tweenTo(cf * CFrame.new(0, 3, 3), 250, "buyChip")
+		task.wait(0.3)
+		if tryInvokePatterns(chipName) then return true end
+	end
+
+	local summon = findRaidSummon()
+	local buttonPart = getSummonButtonPart(summon)
+	local scf = getCFrameOf(buttonPart or summon)
+	if scf then
+		print("[Haikyuu-raid] Flying to summon at", tostring(scf.Position))
+		tweenTo(scf * CFrame.new(0, 3, 3), 250, "buyChip")
+		task.wait(0.3)
+		if tryInvokePatterns(chipName) then return true end
+	end
+	return false
+end
+
+-- ===== START RAID =====
 local function startRaidFlow()
 	local summon = findRaidSummon()
 	if not summon then return false end
 	local buttonPart = getSummonButtonPart(summon)
 	local cf = getCFrameOf(buttonPart or summon)
 	if cf then
-		tweenTo(cf * CFrame.new(0, 3, 0), 250)
+		tweenTo(cf * CFrame.new(0, 3, 0), 250, "startRaid")
 		task.wait(0.3)
 	end
 	local cd = getSummonClickDetector(summon)
@@ -560,14 +683,12 @@ task.spawn(function()
 					local mob = checkMobInRaid(State.RaidMobRadius)
 					if mob then
 						followEnemy(mob)
-						-- Đánh liên tục cho tới khi quái chết
 						while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
 							task.wait(0.1)
 							attackMobFromAbove(mob)
 						end
 						stopFollow()
 					else
-						-- Không có quái: bay sang đảo
 						local locs = Workspace:FindFirstChild("_WorldOrigin")
 							and Workspace._WorldOrigin:FindFirstChild("Locations")
 						local moved = false
@@ -575,7 +696,7 @@ task.spawn(function()
 							for i = 5, 1, -1 do
 								local isl = locs:FindFirstChild("Island " .. i)
 								if isl then
-									tweenTo(isl.CFrame * CFrame.new(0, 70, 100), 250)
+									tweenTo(isl.CFrame * CFrame.new(0, 70, 100), 250, "autoRaid")
 									moved = true
 									break
 								end
@@ -597,7 +718,7 @@ task.spawn(function()
 	end
 end)
 
--- ===== AUTO UNSTORE FRUIT ≤ 1M =====
+-- ===== AUTO UNSTORE =====
 local FRUIT_PRICES = {
 	Rocket = 5000, Spin = 3000, Chop = 30000, Spring = 60000, Bomb = 80000,
 	Smoke = 100000, Spike = 180000, Flame = 250000, Ice = 350000, Sand = 420000,
@@ -606,9 +727,7 @@ local FRUIT_PRICES = {
 }
 
 local function isFruitUnder1M(item)
-	if item.Price and tonumber(item.Price) then
-		return tonumber(item.Price) <= 1000000
-	end
+	if item.Price and tonumber(item.Price) then return tonumber(item.Price) <= 1000000 end
 	local price = FRUIT_PRICES[item.Name]
 	if price then return price <= 1000000 end
 	local r = item.Rarity
@@ -646,9 +765,19 @@ LocalPlayer.Idled:Connect(function()
 	VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
 end)
 
+-- ===== CHARACTER RESET =====
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(1)
+	cleanupCharacterState()
+end)
+
 -- ===== BUILD UI =====
 Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 400 })
 Window:SetStatus("Idle", false)
+
+Window.ScreenGui.Destroying:Connect(function()
+	cleanupCharacterState()
+end)
 
 local RaidTab   = Window:CreateTab("Raid")
 local ConfigTab = Window:CreateTab("Settings")
@@ -661,9 +790,34 @@ raidSec:CreateDropdown({
 	Default = State.SelectChip,
 	Callback = function(v) State.SelectChip = v end,
 })
-raidSec:CreateToggle({ Name = "Auto Buy Chip", Default = false, Callback = function(v) State.AutoBuyChip = v end })
-raidSec:CreateToggle({ Name = "Auto Start Raid", Default = false, Callback = function(v) State.AutoStartRaid = v end })
-raidSec:CreateToggle({
+
+toggleAutoBuy = raidSec:CreateToggle({
+	Name = "Auto Buy Chip",
+	Default = false,
+	Callback = function(v)
+		State.AutoBuyChip = v
+		if v then
+			local _, hrp = getCharHRP()
+			if hrp then adzPart.CFrame = hrp.CFrame end
+		else
+			cleanupCharacterState()
+		end
+	end,
+})
+toggleAutoStart = raidSec:CreateToggle({
+	Name = "Auto Start Raid",
+	Default = false,
+	Callback = function(v)
+		State.AutoStartRaid = v
+		if v then
+			local _, hrp = getCharHRP()
+			if hrp then adzPart.CFrame = hrp.CFrame end
+		else
+			cleanupCharacterState()
+		end
+	end,
+})
+toggleAutoRaid = raidSec:CreateToggle({
 	Name = "Auto Raid (Island 1 -> 5)",
 	Default = false,
 	Callback = function(v)
@@ -671,14 +825,16 @@ raidSec:CreateToggle({
 		if v then
 			local _, hrp = getCharHRP()
 			if hrp then adzPart.CFrame = hrp.CFrame end
-		else stopFollow() end
+		else
+			stopFollow()
+			cleanupCharacterState()
+		end
 	end,
 })
 raidSec:CreateToggle({ Name = "Auto Awakening Fruit", Default = false, Callback = function(v) State.AutoAwakening = v end })
 raidSec:CreateToggle({ Name = "Auto Unstore Fruit <= 1M", Default = false, Callback = function(v) State.AutoUnstore = v end })
 
 local combatSec = RaidTab:CreateSection("Weapon & Combat")
-
 local weaponDropdown = combatSec:CreateDropdown({
 	Name = "Weapon",
 	Options = { "Auto: Melee", "Auto: Sword", "Auto: Gun", "Auto: Blox Fruit" },
@@ -692,7 +848,7 @@ combatSec:CreateButton({
 })
 combatSec:CreateToggle({ Name = "Auto Haki (Buso)", Default = true, Callback = function(v) State.AutoHaki = v end })
 
-local manualSec = RaidTab:CreateSection("Manual & Tween")
+local manualSec = RaidTab:CreateSection("Manual & Debug")
 
 manualSec:CreateButton({
 	Name = "Force Start Raid (bay toi nut + click)",
@@ -706,6 +862,30 @@ manualSec:CreateButton({
 		if cd then fireclickdetector(cd) end
 	end,
 })
+manualSec:CreateButton({
+	Name = "Test Find NPC (print only)",
+	Callback = function()
+		local npc = findRaidNpc()
+		print("[Haikyuu-raid] === NPC TEST ===")
+		print("[Haikyuu-raid] NPC:", npc and npc:GetFullName() or "nil")
+		if npc then
+			local cf = getCFrameOf(npc)
+			print("[Haikyuu-raid] CFrame:", cf and tostring(cf.Position) or "nil")
+			if npc:IsA("Model") then
+				print("[Haikyuu-raid] Descendants:")
+				for _, d in ipairs(npc:GetDescendants()) do
+					if d:IsA("BasePart") then
+						print("   part:", d.Name, tostring(d.Position))
+					end
+				end
+			end
+		end
+		local summon = findRaidSummon()
+		print("[Haikyuu-raid] Summon:", summon and summon:GetFullName() or "nil")
+		local scf = getCFrameOf(summon)
+		print("[Haikyuu-raid] Summon CFrame:", scf and tostring(scf.Position) or "nil")
+	end,
+})
 for i = 1, 5 do
 	manualSec:CreateButton({
 		Name = "Teleport Island " .. i,
@@ -717,18 +897,22 @@ for i = 1, 5 do
 	})
 end
 
-local cfgSec = ConfigTab:CreateSection("Tween Config")
+local cfgSec = ConfigTab:CreateSection("Tween & Safety")
 
+cfgSec:CreateButton({
+	Name = "Force Stop (Reset Character)",
+	Callback = function()
+		if toggleAutoBuy then toggleAutoBuy:Set(false) end
+		if toggleAutoStart then toggleAutoStart:Set(false) end
+		if toggleAutoRaid then toggleAutoRaid:Set(false) end
+		cleanupCharacterState()
+		print("[Haikyuu-raid] Forced stop.")
+	end,
+})
 cfgSec:CreateButton({
 	Name = "Snap adz -> Character",
 	Callback = function()
 		local _, hrp = getCharHRP(); if hrp then adzPart.CFrame = hrp.CFrame end
-	end,
-})
-cfgSec:CreateButton({
-	Name = "Snap Character -> adz",
-	Callback = function()
-		local _, hrp = getCharHRP(); if hrp then hrp.CFrame = adzPart.CFrame end
 	end,
 })
 cfgSec:CreateButton({
@@ -743,7 +927,7 @@ cfgSec:CreateButton({
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "Auto Raid: bay len +20 studs tren dau quai, moi nhip M1 swap HRP xuong hitbox 0.06s (khong bi quai danh). Sung: aim camera + reset cooldown WeaponData + invoke Activated connections. Minimize '-' -> Dynamic Island o giua mep tren.",
+	Text = "Load UI truc tiep tu raw GitHub. Khong dung PlatformStand -> khong bi ket khi tat/xoa script. 'Test Find NPC' in ra ten + toa do NPC de kiem tra.",
 })
 
-print("[Haikyuu-raid] v3 loaded | Sea PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v5 loaded | Sea PlaceId: " .. tostring(game.PlaceId))
