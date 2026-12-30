@@ -1,10 +1,6 @@
 --[[
 ========================================================
     Raid-UI.lua — Galaxy Theme UI Library (Fixed)
-    - ScreenGui chuẩn (Sibling) → không bị nền che nút
-    - Dropdown floating overlay, có scroll, tự lật lên
-    - Dynamic Island khi thu nhỏ (top-center pill)
-    - Không dùng unicode dễ lỗi font
 ========================================================
 ]]
 
@@ -28,7 +24,6 @@ local Theme = {
 	TextDim    = Color3.fromRGB(165, 155, 200),
 	Stroke     = Color3.fromRGB(95, 65, 155),
 	Success    = Color3.fromRGB(110, 255, 175),
-	Warn       = Color3.fromRGB(255, 190, 90),
 }
 
 local function inst(class, props)
@@ -108,7 +103,6 @@ function Library:CreateWindow(cfg)
 	local oldIsland = sg:FindFirstChild("DynamicIsland")
 	if oldIsland then oldIsland:Destroy() end
 
-	-- Overlay cho dropdown
 	local overlay = sg:FindFirstChild("Overlay")
 	if not overlay then
 		overlay = inst("Frame", {
@@ -137,7 +131,7 @@ function Library:CreateWindow(cfg)
 		end)
 	end
 
-	-- ===== DYNAMIC ISLAND =====
+	-- Dynamic Island
 	local island = inst("Frame", {
 		Name = "DynamicIsland",
 		Parent = sg,
@@ -203,7 +197,7 @@ function Library:CreateWindow(cfg)
 		AutoButtonColor = false,
 	})
 
-	-- ===== MAIN WINDOW =====
+	-- Main Window
 	local main = inst("Frame", {
 		Name = "MainWindow",
 		Parent = sg,
@@ -218,7 +212,6 @@ function Library:CreateWindow(cfg)
 	addCorner(main, 12)
 	addGradientStroke(main, Theme.Accent, Theme.AccentCyan, 1.4)
 
-	-- ===== TITLE BAR =====
 	local titleBar = inst("Frame", {
 		Parent = main,
 		Size = UDim2.new(1, 0, 0, 38),
@@ -282,11 +275,8 @@ function Library:CreateWindow(cfg)
 	addCorner(closeBtn, 6)
 	closeBtn.MouseEnter:Connect(function() tween(closeBtn, TweenInfo.new(0.12), {BackgroundColor3 = Theme.AccentPink, TextColor3 = Theme.Text}) end)
 	closeBtn.MouseLeave:Connect(function() tween(closeBtn, TweenInfo.new(0.12), {BackgroundColor3 = Theme.BgInput, TextColor3 = Theme.TextDim}) end)
-	closeBtn.MouseButton1Click:Connect(function()
-		sg:Destroy()
-	end)
+	closeBtn.MouseButton1Click:Connect(function() sg:Destroy() end)
 
-	-- ===== TAB BAR =====
 	local tabBar = inst("Frame", {
 		Parent = main,
 		Size = UDim2.new(0, 126, 1, -38),
@@ -308,7 +298,6 @@ function Library:CreateWindow(cfg)
 		PaddingRight = UDim.new(0, 8),
 	})
 
-	-- ===== CONTENT =====
 	local content = inst("ScrollingFrame", {
 		Parent = main,
 		Size = UDim2.new(1, -126, 1, -38),
@@ -334,7 +323,6 @@ function Library:CreateWindow(cfg)
 		PaddingRight = UDim.new(0, 10),
 	})
 
-	-- ===== DRAG =====
 	local dragging, dragStart, startPos
 	titleBar.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -382,7 +370,6 @@ function Library:CreateWindow(cfg)
 		end
 	end)
 
-	-- ===== TABS =====
 	local tabs = {}
 	local openDropdowns = {}
 	Library._CloseAllDropdowns = function()
@@ -449,7 +436,6 @@ function Library:CreateWindow(cfg)
 		table.insert(tabs, tab)
 		if #tabs == 1 then selectTab() end
 
-		-- ===== SECTION =====
 		function tab:CreateSection(sectionName)
 			local sec = inst("Frame", {
 				Parent = tabPage,
@@ -492,7 +478,6 @@ function Library:CreateWindow(cfg)
 			local order = 0
 			local function nextOrder() order = order + 1 return order end
 
-			-- TOGGLE
 			function section:CreateToggle(cfg)
 				cfg = cfg or {}
 				local state = cfg.Default or false
@@ -561,7 +546,6 @@ function Library:CreateWindow(cfg)
 				return { Set = apply, Get = function() return state end }
 			end
 
-			-- BUTTON
 			function section:CreateButton(cfg)
 				cfg = cfg or {}
 				local btn = inst("TextButton", {
@@ -586,7 +570,6 @@ function Library:CreateWindow(cfg)
 				return { Button = btn }
 			end
 
-			-- DROPDOWN (FLOATING OVERLAY)
 			function section:CreateDropdown(cfg)
 				cfg = cfg or {}
 				local options = {}
@@ -614,7 +597,7 @@ function Library:CreateWindow(cfg)
 					Size = UDim2.new(1, 0, 1, 0),
 					TextXAlignment = Enum.TextXAlignment.Left,
 					AutoButtonColor = false,
-					ZIndex = 14,
+					ZIndex = 15,
 				})
 
 				local arrow = inst("TextLabel", {
@@ -626,7 +609,8 @@ function Library:CreateWindow(cfg)
 					BackgroundTransparency = 1,
 					Size = UDim2.fromOffset(20, 30),
 					Position = UDim2.new(1, -24, 0, 0),
-					ZIndex = 14,
+					ZIndex = 13,
+					Active = false,
 				})
 
 				local api = {}
@@ -754,7 +738,6 @@ function Library:CreateWindow(cfg)
 				return api
 			end
 
-			-- LABEL
 			function section:CreateLabel(cfg)
 				cfg = cfg or {}
 				local lbl = inst("TextLabel", {
