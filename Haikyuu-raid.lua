@@ -10,7 +10,7 @@
 local UI
 do
 	local UI_PATH = "Raid-UI.lua"
-	local UI_URL  = "https://raw.githubusercontent.com/YOURNAME/YOURREPO/main/Raid-UI.lua"
+	local UI_URL  = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
 	if readfile and isfile and isfile(UI_PATH) then
 		local ok, res = pcall(function() return loadstring(readfile(UI_PATH))() end)
 		if ok then UI = res end
