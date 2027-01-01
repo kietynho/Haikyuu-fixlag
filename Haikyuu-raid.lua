@@ -1,10 +1,10 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v10)
-    - Sửa triệt để giật/rơi: PlatformStand + Velocity=0 + ép HRP mỗi Heartbeat
-    - FollowHeight = 45 khi bám quái, bay đảo offset Y = 120
-    - Gọi 01_FastAttacks.lua: getgenv().doM1 / equipWeapon / autoHaki / setAutoHaki
-    - Tích hợp PlayMove nội bộ (không cần load 02_Tween.lua nữa)
+    Haikyuu-raid.lua — Raid ONLY (v11)
+    - Tween: PlayMove nội bộ (Heartbeat + Lerp + PlatformStand + Velocity=0)
+    - Bám quái: KHÔNG dính cứng; clamp Y theo ngưỡng an toàn; ngắt nếu quái văng xa
+    - KillAura: chỉ bật ở Island 5 (đảo boss); 4 đảo trước đánh chay doM1
+    - Destroy Lava: toggle destroy mọi object tên Lava mỗi 1s
     - Auto Buy Chip (dialog NPC) / Auto Start Raid / Auto Raid / Awakening / Unstore
 ========================================================
 ]]
@@ -56,19 +56,24 @@ local State = {
 	AutoAwakening  = false,
 	AutoUnstore    = false,
 	AutoHaki       = true,
+	DestroyLava    = false,
 	SelectChip     = "Flame",
 	SelectWeapon   = "Auto: Melee",
 	RaidMobRadius  = 350,
-	FollowHeight   = 45,     -- bám quái trên cao 45 studs
-	IslandHeight   = 120,    -- bay qua đảo cao 120 studs
+	FollowHeight   = 45,
+	IslandHeight   = 120,
+	SafeGroundGap  = 15,     -- Y tối thiểu so với HRP quái (tránh kéo xuống nước/lava)
+	MaxFollowDist  = 120,    -- quá xa thì ngắt bám
 	AttackRange    = 80,
 	TweenSpeed     = 350,
+	IslandIndex    = 1,      -- 1..5 (đảo hiện tại)
+	KillAura       = false,  -- tự bật ở Island 5
 }
 
 local Window
 local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 
--- ===== TWEEN ENGINE NỘI BỘ (có PlatformStand + Velocity=0) =====
+-- ===== TWEEN ENGINE NỘI BỘ =====
 local Tween = {
 	Target   = nil,
 	Root     = nil,
@@ -79,7 +84,6 @@ local Tween = {
 }
 
 local savedPlatform = false
-
 local function setPlatform(v)
 	local char = LocalPlayer.Character
 	if not char then return end
@@ -152,9 +156,22 @@ local function PlayMove(cf)
 	return Tween
 end
 
--- ===== FOLLOW ENEMY (giữ vị trí tuyệt đối trên đầu quái) =====
+-- ===== FOLLOW ENEMY (không dính cứng, clamp Y) =====
 local FollowingEnemy = nil
+local LastSafeCF = nil
 local FollowHeight = State.FollowHeight
+
+local function computeFollowCF(enemy, charHRP)
+	local ehrp = enemy.HumanoidRootPart
+	local desiredY = ehrp.Position.Y + FollowHeight
+	-- Không cho Y tụt xuống dưới ngưỡng an toàn so với mặt đất/HRP quái
+	local safeY = math.max(desiredY, ehrp.Position.Y + State.SafeGroundGap)
+	-- Nếu quái đang rơi xuống (Y giảm nhanh) hoặc đang ở dưới sàn -> giữ vị trí an toàn cũ
+	if LastSafeCF and (ehrp.Position - LastSafeCF.Position).Magnitude > State.MaxFollowDist then
+		return nil
+	end
+	return CFrame.new(ehrp.Position.X, safeY, ehrp.Position.Z)
+end
 
 local function setFollowEnemy(enemy)
 	FollowingEnemy = enemy
@@ -164,8 +181,12 @@ local function setFollowEnemy(enemy)
 		if char then
 			local hrp = char:FindFirstChild("HumanoidRootPart")
 			if hrp then
-				hrp.CFrame = enemy.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
-				zeroVelocity(hrp)
+				local cf = computeFollowCF(enemy, hrp)
+				if cf then
+					hrp.CFrame = cf
+					zeroVelocity(hrp)
+					LastSafeCF = cf
+				end
 			end
 		end
 	end
@@ -174,22 +195,35 @@ end
 local function stopFollow()
 	FollowingEnemy = nil
 	setPlatform(false)
+	LastSafeCF = nil
 end
 
--- Vòng Heartbeat giữ nhân vật trên đầu quái mỗi frame
+-- Heartbeat giữ nhân vật trên đầu quái (có clamp Y, tự ngắt nếu quái văng xa)
 RunService.Heartbeat:Connect(function()
 	if not FollowingEnemy or not hasParts(FollowingEnemy) then return end
 	local char = LocalPlayer.Character
 	if not char then return end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
+	local ehrp = FollowingEnemy.HumanoidRootPart
+
+	-- Nếu quái văng quá xa so với vị trí an toàn cũ -> ngắt bám
+	if LastSafeCF and (ehrp.Position - LastSafeCF.Position).Magnitude > State.MaxFollowDist then
+		stopFollow()
+		return
+	end
+
+	local cf = computeFollowCF(FollowingEnemy, hrp)
+	if not cf then stopFollow(); return end
+
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum and not hum.PlatformStand then hum.PlatformStand = true end
-	hrp.CFrame = FollowingEnemy.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
+	hrp.CFrame = cf
 	zeroVelocity(hrp)
+	LastSafeCF = cf
 end)
 
--- ===== WEAPON LIST (cho dropdown UI) =====
+-- ===== WEAPON LIST =====
 local function getBackpackTools()
 	local list = { "Auto: Melee", "Auto: Sword", "Auto: Gun", "Auto: Blox Fruit" }
 	local seen = {}
@@ -276,6 +310,65 @@ local function checkFruitInventory()
 	return false
 end
 
+-- ===== DETECT CURRENT ISLAND =====
+local function detectIsland()
+	local locs = Workspace:FindFirstChild("_WorldOrigin")
+		and Workspace._WorldOrigin:FindFirstChild("Locations")
+	local char = LocalPlayer.Character
+	if not locs or not char then return State.IslandIndex end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return State.IslandIndex end
+	for i = 5, 1, -1 do
+		local isl = locs:FindFirstChild("Island " .. i)
+		if isl and isl:IsA("BasePart") then
+			if (isl.Position - hrp.Position).Magnitude <= 300 then
+				State.IslandIndex = i
+				return i
+			end
+		end
+	end
+	return State.IslandIndex
+end
+
+-- ===== KILL AURA =====
+local function killAuraTick()
+	if not State.KillAura then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	for _, e in pairs(Workspace.Enemies:GetChildren()) do
+		if hasParts(e) and e.Humanoid.Health > 0 then
+			local dist = (e.HumanoidRootPart.Position - hrp.Position).Magnitude
+			if dist <= 300 then
+				pcall(function()
+					e.Humanoid.Health = 0
+					e.Humanoid:ChangeState(14)
+					e.HumanoidRootPart.CanCollide = false
+					e.Humanoid.JumpPower = 0
+					e.Humanoid.WalkSpeed = 0
+					e.HumanoidRootPart.Size = Vector3.new(50, 50, 50)
+				end)
+			end
+		end
+	end
+end
+
+-- ===== DESTROY LAVA =====
+local function destroyLavaTick()
+	if not State.DestroyLava then return end
+	for _, descendant in pairs(Workspace:GetDescendants()) do
+		if descendant.Name == "Lava" and descendant:IsA("BasePart") then
+			pcall(function() descendant:Destroy() end)
+		end
+	end
+	for _, descendant in pairs(ReplicatedStorage:GetDescendants()) do
+		if descendant.Name == "Lava" then
+			pcall(function() descendant:Destroy() end)
+		end
+	end
+end
+
 -- ===== RAID SUMMON =====
 local function findRaidSummon()
 	local map = Workspace:FindFirstChild("Map")
@@ -331,7 +424,6 @@ local function findRaidNpc()
 	local summon = findRaidSummon()
 	local summonCF = getCFrameOf(summon)
 	local summonPos = summonCF and summonCF.Position or nil
-
 	local candidates, seen = {}, {}
 	local function addCandidate(obj)
 		if obj and not seen[obj] and (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Folder")) then
@@ -388,16 +480,14 @@ local function findRaidNpc()
 	return best or candidates[1]
 end
 
--- ===== BUY / START FLOWS =====
+-- ===== BUY / START =====
 local function tryBuyChipRemotes(chipName)
 	pcall(function() invoke("RaidsNpc", "Select", chipName) end)
 	task.wait(0.5)
 	if checkBalo("Special Microchip") then return true end
-
 	pcall(function() invoke("RaidsNpc", "Buy", chipName) end)
 	task.wait(0.5)
 	if checkBalo("Special Microchip") then return true end
-
 	pcall(function()
 		invoke("RaidsNpc", "Select", chipName)
 		task.wait(0.1)
@@ -405,7 +495,6 @@ local function tryBuyChipRemotes(chipName)
 	end)
 	task.wait(0.5)
 	if checkBalo("Special Microchip") then return true end
-
 	pcall(function() invoke("RaidsNpc", "BuyChip", chipName) end)
 	task.wait(0.5)
 	return checkBalo("Special Microchip")
@@ -416,10 +505,7 @@ local function buyChipFlow()
 	local npc = findRaidNpc()
 	if npc then
 		local cf = getCFrameOf(npc)
-		if cf then
-			PlayMove(cf * CFrame.new(0, 3, 3))
-			task.wait(0.3)
-		end
+		if cf then PlayMove(cf * CFrame.new(0, 3, 3)); task.wait(0.3) end
 	end
 	return tryBuyChipRemotes(State.SelectChip)
 end
@@ -429,10 +515,7 @@ local function startRaidFlow()
 	if not summon then return false end
 	local bp = getSummonButtonPart(summon)
 	local cf = getCFrameOf(bp or summon)
-	if cf then
-		PlayMove(cf * CFrame.new(0, 3, 0))
-		task.wait(0.3)
-	end
+	if cf then PlayMove(cf * CFrame.new(0, 3, 0)); task.wait(0.3) end
 	local cd = getSummonClickDetector(summon)
 	if cd then
 		fireclickdetector(cd)
@@ -442,7 +525,7 @@ local function startRaidFlow()
 	return false
 end
 
--- ===== AUTO UNSTORE <= 1M =====
+-- ===== AUTO UNSTORE =====
 local FRUIT_PRICES = {
 	Rocket = 5000, Spin = 3000, Chop = 30000, Spring = 60000, Bomb = 80000,
 	Smoke = 100000, Spike = 180000, Flame = 250000, Ice = 350000, Sand = 420000,
@@ -512,32 +595,61 @@ task.spawn(function()
 	end
 end)
 
+-- Kill aura tick
+task.spawn(function()
+	while task.wait(0.2) do
+		pcall(killAuraTick)
+	end
+end)
+
+-- Destroy lava tick
+task.spawn(function()
+	while task.wait(1) do
+		pcall(destroyLavaTick)
+	end
+end)
+
+-- Auto raid loop
 task.spawn(function()
 	while task.wait() do
 		pcall(function()
 			if State.AutoRaid then
 				if isRaidRunning() then
 					if Window then Window:SetStatus("Raiding", true) end
+					local island = detectIsland()
+					-- Kill Aura chỉ bật ở Island 5
+					State.KillAura = (island == 5)
+
 					local mob = checkMobInRaid(State.RaidMobRadius)
 					if mob then
-						getgenv().equipWeapon(State.SelectWeapon)
-						getgenv().autoHaki()
-						setFollowEnemy(mob)
-						while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
-							task.wait(0.10)
-							if not hasParts(mob) then break end
-							-- Đảm bảo vẫn ép vị trí nếu Heartbeat chưa kịp
-							local char = LocalPlayer.Character
-							if char then
-								local hrp = char:FindFirstChild("HumanoidRootPart")
-								if hrp then
-									hrp.CFrame = mob.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
-									zeroVelocity(hrp)
+						if island ~= 5 then
+							getgenv().equipWeapon(State.SelectWeapon)
+							getgenv().autoHaki()
+							setFollowEnemy(mob)
+							while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
+								task.wait(0.10)
+								if not hasParts(mob) then break end
+								local char = LocalPlayer.Character
+								if char then
+									local hrp = char:FindFirstChild("HumanoidRootPart")
+									if hrp then
+										local cf = computeFollowCF(mob, hrp)
+										if cf then
+											hrp.CFrame = cf
+											zeroVelocity(hrp)
+											LastSafeCF = cf
+										end
+									end
 								end
+								getgenv().doM1(State.AttackRange)
 							end
-							getgenv().doM1(State.AttackRange)
+							stopFollow()
+						else
+							-- Island 5: Kill Aura đã tự xử lý, chỉ cần bám quái (nếu có) hoặc đứng yên
+							setFollowEnemy(mob)
+							task.wait(1)
+							stopFollow()
 						end
-						stopFollow()
 					else
 						local locs = Workspace:FindFirstChild("_WorldOrigin")
 							and Workspace._WorldOrigin:FindFirstChild("Locations")
@@ -560,6 +672,7 @@ task.spawn(function()
 					task.wait(0.5)
 				end
 			else
+				State.KillAura = false
 				stopFollow()
 				if Window then Window:SetStatus("Idle", false) end
 				task.wait(0.3)
@@ -594,14 +707,13 @@ LocalPlayer.Idled:Connect(function()
 	VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
 end)
 
--- ===== CHARACTER RESET =====
 LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(1)
 	cleanup()
 end)
 
 -- ===== BUILD UI =====
-Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 420 })
+Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 450 })
 Window:SetStatus("Idle", false)
 Window.ScreenGui.Destroying:Connect(cleanup)
 
@@ -644,6 +756,11 @@ raidSec:CreateToggle({
 	Name = "Auto Unstore Fruit <= 1M",
 	Default = false,
 	Callback = function(v) State.AutoUnstore = v end,
+})
+raidSec:CreateToggle({
+	Name = "Destroy Lava (miễn nhiễm)",
+	Default = false,
+	Callback = function(v) State.DestroyLava = v end,
 })
 
 local combatSec = RaidTab:CreateSection("Weapon & Combat")
@@ -714,7 +831,7 @@ cfgSec:CreateButton({
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "PlayMove tích hợp: PlatformStand + Velocity=0 mỗi frame để không bị rơi/giật. Bám quái +45 studs, bay đảo +120 studs. Combat dùng doM1 từ 01_FastAttacks.lua.",
+	Text = "Bám quái có clamp Y (không bị kéo xuống nước/lava), tự ngắt nếu quái văng >120 studs. Kill Aura chỉ bật ở Island 5. Destroy Lava xoá mọi object 'Lava' mỗi 1s. 4 đảo đầu đánh chay doM1.",
 })
 
-print("[Haikyuu-raid] v10 loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v11 loaded | PlaceId: " .. tostring(game.PlaceId))
