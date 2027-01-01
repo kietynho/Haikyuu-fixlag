@@ -1,7 +1,7 @@
 --[[
 ========================================================
-    02_Tween.lua — PlayMove + Orbit (1 Heartbeat)
-    SPEED=300, ORBIT_SPEED=2.5, Orbit Lerp mượt, không reset angle
+    02_Tween.lua — PlayMove + Orbit (nhận speed tùy chọn)
+    SPEED mặc định 300, có thể override qua PlayMove(cf, speed)
 ========================================================
 ]]
 
@@ -9,11 +9,11 @@ local RunService  = game:GetService("RunService")
 local Players     = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local SPEED       = 300
-local ORBIT_SPEED = 2.5
+local DEFAULT_SPEED = 300
+local ORBIT_SPEED   = 2.5
 
 local Tween = {
-	target=nil, root=nil, alive=false, lastStep=0,
+	target=nil, root=nil, alive=false, lastStep=0, speed=DEFAULT_SPEED,
 	Pause=function(self) self.alive=false end,
 	Cancel=function(self) self.alive=false end,
 }
@@ -70,7 +70,7 @@ local function ensureHeartbeat()
 				root.AssemblyLinearVelocity = Vector3.zero
 				setPlatform(hum, true)
 				local dist = (Tween.target.Position - root.Position).Magnitude
-				local step = SPEED * dt
+				local step = (Tween.speed or DEFAULT_SPEED) * dt
 				if dist <= step then
 					root.CFrame = Tween.target
 					Tween.alive = false; setPlatform(hum, false)
@@ -84,17 +84,22 @@ local function ensureHeartbeat()
 	end)
 end
 
-local function PlayMove(cf)
+local function PlayMove(cf, speed)
 	ensureHeartbeat()
 	local char = LocalPlayer.Character; if not char then return end
 	local hrp = char:FindFirstChild("HumanoidRootPart"); if not hrp then return end
 	if Orbit.active then Orbit.active = false end
 	if Tween.alive then
 		if Tween.root ~= hrp then Tween.alive = false
-		elseif os.clock() - Tween.lastStep < 0.5 then Tween.target = cf; return Tween
+		elseif os.clock() - Tween.lastStep < 0.5 then
+			Tween.target = cf
+			if speed then Tween.speed = speed end
+			return Tween
 		else Tween.alive = false end
 	end
-	Tween.target = cf; Tween.root = hrp; Tween.alive = true; Tween.lastStep = os.clock()
+	Tween.target = cf; Tween.root = hrp; Tween.alive = true
+	Tween.lastStep = os.clock()
+	Tween.speed = speed or DEFAULT_SPEED
 	return Tween
 end
 
@@ -118,14 +123,12 @@ local function OrbitEnemy(enemy, yOffset, radius)
 end
 
 local function StopOrbit()
-	Orbit.active = false
-	Orbit.enemy = nil
-	Orbit.center = nil
+	Orbit.active = false; Orbit.enemy = nil; Orbit.center = nil
 	local char = LocalPlayer.Character
 	if char then setPlatform(char:FindFirstChildOfClass("Humanoid"), false) end
 end
 
-local function TweenSpeed() return SPEED end
+local function TweenSpeed() return DEFAULT_SPEED end
 
 getgenv().PlayMove   = PlayMove
 getgenv().OrbitEnemy = OrbitEnemy
