@@ -1,9 +1,7 @@
 --[[
 ========================================================
-    02_Tween.lua — PlayMove + Orbit (1 Heartbeat duy nhất)
-    - SPEED = 300 (PlayMove)
-    - ORBIT_SPEED = 2.5 rad/s
-    - Orbit dùng Lerp → mượt, không giật
+    02_Tween.lua — PlayMove + Orbit (1 Heartbeat)
+    SPEED=300, ORBIT_SPEED=2.5, Orbit Lerp mượt, không reset angle
 ========================================================
 ]]
 
@@ -19,7 +17,6 @@ local Tween = {
 	Pause=function(self) self.alive=false end,
 	Cancel=function(self) self.alive=false end,
 }
-
 local Orbit = {
 	enemy=nil, center=nil, radius=20, y=nil, angle=0, active=false,
 	Pause=function(self) self.active=false end,
@@ -40,13 +37,11 @@ local function ensureHeartbeat()
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if not hrp or not hum then Orbit.active=false; Tween.alive=false; return end
 
-		-- 1) Orbit (ưu tiên)
 		if Orbit.active then
 			if not Orbit.enemy or not Orbit.enemy.Parent
 				or not Orbit.enemy:FindFirstChild("HumanoidRootPart")
 				or Orbit.enemy.Humanoid.Health <= 0 then
-				Orbit.active = false
-				setPlatform(hum, false)
+				Orbit.active = false; setPlatform(hum, false)
 			else
 				local epos = Orbit.enemy.HumanoidRootPart.Position
 				Orbit.angle = Orbit.angle + ORBIT_SPEED * dt
@@ -55,9 +50,9 @@ local function ensureHeartbeat()
 					Orbit.y or (epos.Y + 45),
 					epos.Z + math.sin(Orbit.angle) * Orbit.radius
 				)
-				local alpha = math.clamp(dt * 10, 0, 1)   -- mượt
+				local alpha = math.clamp(dt * 10, 0, 1)
 				local newPos = hrp.Position:Lerp(targetPos, alpha)
-				hrp.CFrame = CFrame.new(newPos, epos)     -- quay đầu về phía quái
+				hrp.CFrame = CFrame.new(newPos, epos)
 				hrp.Velocity = Vector3.zero
 				hrp.AssemblyLinearVelocity = Vector3.zero
 				setPlatform(hum, true)
@@ -65,12 +60,10 @@ local function ensureHeartbeat()
 			end
 		end
 
-		-- 2) PlayMove
 		if Tween.alive and Tween.root and Tween.target then
 			local root = Tween.root
 			if not root.Parent or root.Anchored then
-				Tween.alive = false
-				setPlatform(hum, false)
+				Tween.alive = false; setPlatform(hum, false)
 			else
 				Tween.lastStep = os.clock()
 				root.Velocity = Vector3.zero
@@ -80,8 +73,7 @@ local function ensureHeartbeat()
 				local step = SPEED * dt
 				if dist <= step then
 					root.CFrame = Tween.target
-					Tween.alive = false
-					setPlatform(hum, false)
+					Tween.alive = false; setPlatform(hum, false)
 				else
 					root.CFrame = root.CFrame:Lerp(Tween.target, step / dist)
 				end
@@ -113,9 +105,7 @@ local function OrbitEnemy(enemy, yOffset, radius)
 	end
 	if Orbit.active and Orbit.enemy == enemy then
 		Orbit.radius = radius or Orbit.radius
-		if yOffset then
-			Orbit.y = enemy.HumanoidRootPart.Position.Y + yOffset
-		end
+		if yOffset then Orbit.y = enemy.HumanoidRootPart.Position.Y + yOffset end
 		return
 	end
 	local epos = enemy.HumanoidRootPart.Position
@@ -123,7 +113,6 @@ local function OrbitEnemy(enemy, yOffset, radius)
 	Orbit.center = epos
 	Orbit.radius = radius or 20
 	Orbit.y = epos.Y + (yOffset or 45)
-	Orbit.angle = 0
 	Orbit.active = true
 	Tween.alive = false
 end
