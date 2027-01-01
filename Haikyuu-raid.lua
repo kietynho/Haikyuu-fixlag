@@ -349,6 +349,25 @@ local function isFruitUnder1M(item)
 	return false
 end
 
+while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
+    task.wait(0.10)
+    if hasParts(mob) then
+        local targetCF = mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0)
+        getgenv().PlayMove(targetCF)
+        -- Ép thêm 1 lần cho chắc (đề phòng PlayMove bị hoãn 0.5s)
+        local char = LocalPlayer.Character
+        if char then
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                hrp.CFrame = targetCF
+                hrp.Velocity = Vector3.zero
+                hrp.AssemblyLinearVelocity = Vector3.zero
+            end
+        end
+    end
+    getgenv().doM1(State.AttackRange)
+end
+
 -- ===== CLEANUP =====
 local function cleanup()
 	pcall(function()
