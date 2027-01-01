@@ -1,14 +1,11 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v17)
-    - Load UI + Tween + FastAttack từ raw GitHub
-    - Fix bug Island 5 không killaura:
-        * detectIsland() KHÔNG cache
-        * KillAura check mọi vòng (0.2s)
-        * Island 5: bỏ Orbit + doM1, chỉ KillAura
-    - KillAura range 800 studs
-    - 1 Heartbeat duy nhất từ 02_Tween.lua
-    - Orbit mượt (Lerp), SPEED 300
+    Haikyuu-raid.lua — Raid ONLY (v18)
+    Sửa:
+      - PlayMove speed 600 khi bay qua đảo (nhanh)
+      - Bay sang đảo ngay khi không có mob (không chờ 1s)
+      - KillAura range 2000, quét thẳng Workspace.Enemies (không phụ thuộc vị trí char)
+      - Destroy Lava: bật sẵn khi load, quét toàn Workspace mỗi 5s, xoá cả Lava/InteriorLava/part đỏ cam
 ========================================================
 ]]
 
@@ -43,21 +40,24 @@ local function hasParts(m) return m and m:FindFirstChild("HumanoidRootPart") and
 
 local State = {
 	AutoRaid=false, AutoBuyChip=false, AutoStartRaid=false, AutoAwakening=false,
-	AutoUnstore=false, AutoHaki=true, DestroyLava=false,
+	AutoUnstore=false, AutoHaki=true,
+	DestroyLava=true,   -- BẬT SẴN KHI LOAD
 	SelectChip="Flame", SelectWeapon="Auto: Melee",
 	RaidMobRadius=350, FollowHeight=45, OrbitRadius=20,
 	IslandHeight=120, AttackRange=80, IslandIndex=1, KillAura=false,
-	OrbitOn=true, KillAuraRange=800,
+	OrbitOn=true, KillAuraRange=2000,
+	IslandTweenSpeed=600,   -- bay qua đảo nhanh
 }
 local Window
-local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
+local toggleAutoBuy, toggleAutoStart, toggleAutoRaid, toggleLava
 
 -- ===== CACHE =====
 local Cache = {
 	islands = {}, islandsRefreshed = 0,
 	summon = nil, npc = nil, enemies = nil,
 	mob = nil, mobCheckAt = 0,
-	island = 1, islandCheckAt = 0, lastOrbitEnemy = nil,
+	island = 1, lastOrbitEnemy = nil,
+	lastLavaScan = 0,
 }
 
 local function refreshIslands()
@@ -116,7 +116,6 @@ local function checkMobInRaid()
 	local now = os.clock()
 	if now - Cache.mobCheckAt < 0.3 then return Cache.mob end
 	Cache.mobCheckAt = now
-
 	local char = LocalPlayer.Character
 	if not char then Cache.mob = nil; return nil end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -124,7 +123,6 @@ local function checkMobInRaid()
 	refreshIslands()
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
 	if not enemies then Cache.mob = nil; return nil end
-
 	local radius = State.RaidMobRadius
 	local best, bestD2 = nil, radius*radius
 	local hp = hrp.Position
@@ -161,7 +159,6 @@ local function checkFruitInventory()
 	return false
 end
 
--- DETECT ISLAND (không cache)
 local function detectIsland()
 	refreshIslands()
 	local char = LocalPlayer.Character
@@ -178,24 +175,27 @@ local function detectIsland()
 	return Cache.island
 end
 
--- KILL AURA (range 800)
+-- KILL AURA (range 2000, không phụ thuộc vị trí char)
 local function killAuraTick()
 	if not State.KillAura then return end
-	local char = LocalPlayer.Character
-	if not char then return end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
 	if not enemies then return end
-	local hp = hrp.Position
-	local range = State.KillAuraRange
-	local range2 = range * range
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hp = hrp and hrp.Position or Vector3.zero
+	local range2 = State.KillAuraRange * State.KillAuraRange
+
 	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
 			local ehrp = e.HumanoidRootPart
 			local ep = ehrp.Position
-			local dx, dy, dz = ep.X-hp.X, ep.Y-hp.Y, ep.Z-hp.Z
-			if (dx*dx + dy*dy + dz*dz) <= range2 then
+			-- nếu không có hrp (nhân vật chết) thì vẫn đánh
+			local inRange = true
+			if hrp then
+				local dx, dy, dz = ep.X-hp.X, ep.Y-hp.Y, ep.Z-hp.Z
+				inRange = (dx*dx + dy*dy + dz*dz) <= range2
+			end
+			if inRange then
 				pcall(function()
 					e.Humanoid.Health = 0
 					e.Humanoid:ChangeState(14)
@@ -212,22 +212,39 @@ local function killAuraTick()
 	end
 end
 
+-- DESTROY LAVA (quét rộng, xoá cả Lava / InteriorLava / part đỏ-cam)
 local function destroyLavaPass()
+	local now = os.clock()
+	if now - Cache.lastLavaScan < 5 then return end
+	Cache.lastLavaScan = now
+
 	local toDestroy = {}
-	local function scan(parent, depth)
-		if depth > 3 or not parent then return end
-		for _, ch in ipairs(parent:GetChildren()) do
-			if ch.Name == "Lava" and ch:IsA("BasePart") then
-				toDestroy[#toDestroy+1] = ch
-			elseif ch:IsA("Folder") or ch:IsA("Model") then
-				scan(ch, depth+1)
+	local function scanRoot(root)
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("BasePart") then
+				local n = d.Name:lower()
+				if n:find("lava") then
+					toDestroy[#toDestroy+1] = d
+				elseif d.BrickColor and (d.BrickColor == BrickColor.new("Bright red") or d.BrickColor == BrickColor.new("Neon orange")) then
+					toDestroy[#toDestroy+1] = d
+				end
 			end
 		end
 	end
-	scan(Workspace, 0)
-	for i = 1, #toDestroy do pcall(function() toDestroy[i]:Destroy() end) end
+	scanRoot(Workspace)
+	scanRoot(ReplicatedStorage)
+
+	for i = 1, #toDestroy do
+		local p = toDestroy[i]
+		pcall(function()
+			p.CanTouch = false
+			p.CanCollide = false
+			p:Destroy()
+		end)
+	end
 end
 
+-- SUMMON / NPC
 local function findRaidSummon()
 	if Cache.summon and Cache.summon.Parent then return Cache.summon end
 	local map = Workspace:FindFirstChild("Map")
@@ -428,14 +445,13 @@ task.spawn(function()
 	end
 end)
 
--- KillAura + Auto detect island 5 để bật KillAura liền
+-- KillAura + detect Island 5
 task.spawn(function()
 	while task.wait(0.2) do
 		pcall(function()
 			if State.AutoRaid and isRaidRunning() then
 				local isl = detectIsland()
-				if isl == 5 then State.KillAura = true
-				else State.KillAura = false end
+				State.KillAura = (isl == 5)
 			else
 				State.KillAura = false
 			end
@@ -444,13 +460,14 @@ task.spawn(function()
 	end
 end)
 
+-- Destroy Lava (bật sẵn khi load; loop 1s, bên trong tự cache 5s)
 task.spawn(function()
-	while task.wait(3) do
+	while task.wait(1) do
 		if State.DestroyLava then pcall(destroyLavaPass) end
 	end
 end)
 
--- doM1 loop (chỉ chạy khi island != 5)
+-- doM1 loop (chỉ đảo != 5)
 task.spawn(function()
 	while task.wait(0.10) do
 		pcall(function()
@@ -465,9 +482,9 @@ task.spawn(function()
 	end
 end)
 
--- AUTO RAID LOOP 0.30s
+-- AUTO RAID LOOP 0.25s
 task.spawn(function()
-	while task.wait(0.30) do
+	while task.wait(0.25) do
 		pcall(function()
 			if not State.AutoRaid then
 				if getgenv().StopOrbit then getgenv().StopOrbit() end
@@ -485,7 +502,6 @@ task.spawn(function()
 
 			local island = detectIsland()
 			if island == 5 then
-				-- Island 5: STOP orbit, chỉ KillAura
 				if getgenv().StopOrbit then getgenv().StopOrbit() end
 				Cache.lastOrbitEnemy = nil
 				return
@@ -501,16 +517,17 @@ task.spawn(function()
 						Cache.lastOrbitEnemy = mob
 					end
 				else
-					getgenv().PlayMove(mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0))
+					getgenv().PlayMove(mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0), 180)
 					Cache.lastOrbitEnemy = nil
 				end
 			else
+				-- Không có mob -> bay sang đảo NGAY (không chờ)
 				Cache.lastOrbitEnemy = nil
 				refreshIslands()
 				for i = 5, 1, -1 do
 					local isl = Cache.islands[i]
 					if isl and isl:IsA("BasePart") then
-						getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100))
+						getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed)
 						break
 					end
 				end
@@ -547,7 +564,7 @@ toggleAutoRaid = raidSec:CreateToggle({ Name="Auto Raid (Island 1 -> 5)", Defaul
 end })
 raidSec:CreateToggle({ Name="Auto Awakening Fruit", Default=false, Callback=function(v) State.AutoAwakening=v end })
 raidSec:CreateToggle({ Name="Auto Unstore Fruit <= 1M", Default=false, Callback=function(v) State.AutoUnstore=v end })
-raidSec:CreateToggle({ Name="Destroy Lava", Default=false, Callback=function(v) State.DestroyLava=v end })
+toggleLava = raidSec:CreateToggle({ Name="Destroy Lava", Default=true, Callback=function(v) State.DestroyLava=v end })
 raidSec:CreateToggle({ Name="Orbit quanh quái", Default=true, Callback=function(v) State.OrbitOn=v end })
 
 local combatSec = RaidTab:CreateSection("Weapon & Combat")
@@ -576,11 +593,16 @@ manualSec:CreateButton({ Name="Test Find NPC", Callback=function()
 	print("[Raid] NPC:", npc and npc:GetFullName() or "nil")
 	if npc then local cf = getCFrameOf(npc); print("[Raid] pos:", cf and tostring(cf.Position) or "nil") end
 end })
+manualSec:CreateButton({ Name="Destroy Lava Now", Callback=function()
+	Cache.lastLavaScan = 0
+	destroyLavaPass()
+	print("[Raid] Lava destroyed")
+end })
 for i = 1, 5 do
 	manualSec:CreateButton({ Name="Teleport Island "..i, Callback=function()
 		refreshIslands()
 		local isl = Cache.islands[i]
-		if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100)) end
+		if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed) end
 	end })
 end
 
@@ -592,6 +614,6 @@ cfgSec:CreateButton({ Name="Force Stop (Reset Character)", Callback=function()
 	cleanup()
 	print("[Raid] Forced stop.")
 end })
-cfgSec:CreateLabel({ Text = "v17: Island 5 auto KillAura ngay khi vào đảo (không cần bật lại), KillAura range 800 studs. Orbit dùng Lerp mượt (SPEED 300, ORBIT_SPEED 2.5). detectIsland không cache." })
+cfgSec:CreateLabel({ Text = "v18: Bay đảo speed 600 (nhanh), bay gần quái speed 180/Orbit (không giật). KillAura range 2000. Destroy Lava bật mặc định, quét toàn Workspace mỗi 5s (xoá Lava + InteriorLava + part đỏ-cam)." })
 
-print("[Haikyuu-raid] v17 loaded | PlaceId: "..tostring(game.PlaceId))
+print("[Haikyuu-raid] v18 loaded | PlaceId: "..tostring(game.PlaceId))
