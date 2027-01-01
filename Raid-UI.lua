@@ -1,49 +1,41 @@
 --[[
-========================================================
     Raid-UI.lua — macOS + Fragment + Fruit > 1M + Liquid Glass
-    API giữ nguyên:
-      UI:CreateWindow({Title, Width, Height})
-      Window:CreateTab(name) -> tab:CreateSection(name)
-      Section:CreateToggle / CreateButton / CreateDropdown / CreateLabel
-      Window:SetStatus(text, active)
-      Window:SetMinimized(bool)
-========================================================
-]]
+    API: CreateWindow / CreateTab / CreateSection / CreateToggle
+         CreateButton / CreateDropdown / CreateLabel / AddModeToggle
+         Window:SetStatus(text, active) / Window:SetMinimized(bool)
+--]]
 
-local TweenService     = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local Players          = game:GetService("Players")
-local RunService       = game:GetService("RunService")
-local ReplicatedStorage= game:GetService("ReplicatedStorage")
+local TweenService      = game:GetService("TweenService")
+local UserInputService  = game:GetService("UserInputService")
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Library = {}
 Library.__index = Library
 
 local Theme = {
-	WindowBg     = Color3.fromRGB(18, 18, 20),
-	WindowStroke = Color3.fromRGB(52, 52, 56),
-	HeaderBg     = Color3.fromRGB(24, 24, 27),
-	TabInactive  = Color3.fromRGB(30, 30, 34),
-	TabActive    = Color3.fromRGB(58, 58, 64),
-	TabTextDim   = Color3.fromRGB(160, 160, 168),
-	TabTextOn    = Color3.fromRGB(255, 255, 255),
-	CardBg       = Color3.fromRGB(28, 28, 32),
-	CardHover    = Color3.fromRGB(38, 38, 44),
-	CardStroke   = Color3.fromRGB(48, 48, 54),
-	SectionBg    = Color3.fromRGB(22, 22, 25),
-	Text         = Color3.fromRGB(242, 242, 245),
-	TextDim      = Color3.fromRGB(150, 150, 158),
-	AccentGreen  = Color3.fromRGB(48, 209, 88),
-	AccentRed    = Color3.fromRGB(255, 69, 58),
-	AccentYellow = Color3.fromRGB(255, 214, 10),
-	AccentBlue   = Color3.fromRGB(90, 200, 255),
-	AccentPurple = Color3.fromRGB(175, 82, 222),
-	RarityMythic = Color3.fromRGB(255, 90, 90),
-	RarityLegend = Color3.fromRGB(210, 120, 255),
-	RarityRare   = Color3.fromRGB(120, 170, 255),
+	WindowBg       = Color3.fromRGB(18, 18, 20),
+	WindowStroke   = Color3.fromRGB(52, 52, 56),
+	HeaderBg       = Color3.fromRGB(24, 24, 27),
+	TabInactive    = Color3.fromRGB(30, 30, 34),
+	TabActive      = Color3.fromRGB(58, 58, 64),
+	TabTextDim     = Color3.fromRGB(160, 160, 168),
+	TabTextOn      = Color3.fromRGB(255, 255, 255),
+	CardBg         = Color3.fromRGB(28, 28, 32),
+	CardHover      = Color3.fromRGB(38, 38, 44),
+	CardStroke     = Color3.fromRGB(48, 48, 54),
+	SectionBg      = Color3.fromRGB(22, 22, 25),
+	Text           = Color3.fromRGB(242, 242, 245),
+	TextDim        = Color3.fromRGB(150, 150, 158),
+	AccentGreen    = Color3.fromRGB(48, 209, 88),
+	AccentRed      = Color3.fromRGB(255, 69, 58),
+	AccentYellow   = Color3.fromRGB(255, 214, 10),
+	AccentBlue     = Color3.fromRGB(90, 200, 255),
+	AccentPurple   = Color3.fromRGB(175, 82, 222),
+	RarityMythic   = Color3.fromRGB(255, 90, 90),
+	RarityLegend   = Color3.fromRGB(210, 120, 255),
+	RarityRare     = Color3.fromRGB(120, 170, 255),
 	RarityUncommon = Color3.fromRGB(140, 220, 140),
-	GlassBg      = Color3.fromRGB(255, 255, 255),
-	GlassStroke  = Color3.fromRGB(255, 255, 255),
 }
 
 local FRUIT_PRICES = {
@@ -101,14 +93,16 @@ end
 
 local function addStroke(obj, color, thickness, trans)
 	return inst("UIStroke", {
-		Parent = obj, Color = color or Theme.WindowStroke,
-		Thickness = thickness or 1, Transparency = trans or 0.2,
+		Parent = obj,
+		Color = color or Theme.WindowStroke,
+		Thickness = thickness or 1,
+		Transparency = trans or 0.2,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	})
 end
 
 local function addGradientStroke(obj, c1, c2, thickness, rotation)
-	local s = addStroke(obj, Color3.fromRGB(255,255,255), thickness or 1, 0.1)
+	local s = addStroke(obj, Color3.fromRGB(255, 255, 255), thickness or 1, 0.1)
 	return s, inst("UIGradient", {
 		Parent = s,
 		Color = ColorSequence.new(c1, c2),
@@ -126,7 +120,7 @@ local function getScreenGui()
 	local sg = game:GetService("CoreGui"):FindFirstChild("HaikyuuGalaxyUI")
 	if sg then return sg end
 	local parent
-	if gethui then
+	if type(gethui) == "function" then
 		local ok, h = pcall(gethui)
 		if ok and h then parent = h end
 	end
@@ -135,8 +129,11 @@ local function getScreenGui()
 		if ok and cg then parent = cg else parent = Players.LocalPlayer:WaitForChild("PlayerGui") end
 	end
 	sg = inst("ScreenGui", {
-		Name = "HaikyuuGalaxyUI", ResetOnSpawn = false, IgnoreGuiInset = true,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = parent,
+		Name = "HaikyuuGalaxyUI",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = parent,
 	})
 	return sg
 end
@@ -152,7 +149,7 @@ local function formatNumber(n)
 	return s .. result
 end
 
--- ===== LIQUID GLASS TOGGLE BUILDER (dùng chung) =====
+-- ===== LIQUID GLASS SWITCH =====
 local function buildLiquidGlassSwitch(parent, size, onChanged, initialState)
 	local state = initialState or false
 
@@ -166,7 +163,6 @@ local function buildLiquidGlassSwitch(parent, size, onChanged, initialState)
 	})
 	addCorner(track, 999)
 
-	-- lớp kính: gradient trong suốt
 	local glass = inst("Frame", {
 		Parent = track, Size = UDim2.new(1, 0, 1, 0),
 		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
@@ -174,9 +170,9 @@ local function buildLiquidGlassSwitch(parent, size, onChanged, initialState)
 	})
 	addCorner(glass, 999)
 
-	local grad = inst("UIGradient", {
+	inst("UIGradient", {
 		Parent = glass,
-		Color = ColorSequence.new(Color3.fromRGB(255,255,255), Color3.fromRGB(200,200,255)),
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(200, 200, 255)),
 		Transparency = NumberSequence.new({
 			NumberSequenceKeypoint.new(0, 0.55),
 			NumberSequenceKeypoint.new(0.5, 0.85),
@@ -185,30 +181,28 @@ local function buildLiquidGlassSwitch(parent, size, onChanged, initialState)
 		Rotation = 90,
 	})
 
-	local stroke = addGradientStroke(track, Color3.fromRGB(255,255,255), Color3.fromRGB(180,200,255), 1.2, 0)
+	local stroke = addGradientStroke(track, Color3.fromRGB(255, 255, 255), Color3.fromRGB(180, 200, 255), 1.2, 0)
 	stroke.Transparency = 0.25
 
-	-- highlight bong bóng phía trên
 	local highlight = inst("Frame", {
 		Parent = track, Size = UDim2.new(1, -8, 0.45, 0),
 		Position = UDim2.new(0, 4, 0, 2),
-		BackgroundColor3 = Color3.fromRGB(255,255,255),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 		BackgroundTransparency = 0.7, BorderSizePixel = 0,
 	})
 	addCorner(highlight, 999)
 
-	-- knob
 	local knob = inst("Frame", {
 		Parent = track, Size = UDim2.fromOffset(20, 20),
 		Position = state and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10),
-		BackgroundColor3 = Color3.fromRGB(255,255,255),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 		BorderSizePixel = 0,
 	})
 	addCorner(knob, 999)
-	local knobStroke = addStroke(knob, Color3.fromRGB(220,220,230), 1, 0.3)
-	local knobGrad = inst("UIGradient", {
+	addStroke(knob, Color3.fromRGB(220, 220, 230), 1, 0.3)
+	inst("UIGradient", {
 		Parent = knob,
-		Color = ColorSequence.new(Color3.fromRGB(255,255,255), Color3.fromRGB(210,210,220)),
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(210, 210, 220)),
 		Rotation = 90,
 	})
 
@@ -236,7 +230,7 @@ end
 
 function Library:CreateWindow(cfg)
 	cfg = cfg or {}
-	local title  = cfg.Title or "Night Hub"
+	local title  = cfg.Title  or "Night Hub"
 	local width  = cfg.Width  or 640
 	local height = cfg.Height or 420
 
@@ -301,7 +295,7 @@ function Library:CreateWindow(cfg)
 	-- ===== MAIN WINDOW =====
 	local main = inst("Frame", {
 		Name = "MainWindow", Parent = sg, Size = UDim2.fromOffset(width, height),
-		Position = UDim2.new(0.5, -width/2, 0.5, -height/2),
+		Position = UDim2.new(0.5, -width / 2, 0.5, -height / 2),
 		BackgroundColor3 = Theme.WindowBg, BorderSizePixel = 0, Active = true,
 		ClipsDescendants = true, ZIndex = 10,
 	})
@@ -319,6 +313,7 @@ function Library:CreateWindow(cfg)
 		BackgroundColor3 = Theme.HeaderBg, BorderSizePixel = 0, ZIndex = 11,
 	})
 
+	local window -- forward declare
 	local function dotBtn(x, color, fn)
 		local b = inst("TextButton", {
 			Parent = header, Text = "", BackgroundColor3 = color,
@@ -329,8 +324,11 @@ function Library:CreateWindow(cfg)
 		b.MouseButton1Click:Connect(fn)
 		return b
 	end
+
 	dotBtn(14, Theme.AccentRed, function() sg:Destroy() end)
-	dotBtn(32, Theme.AccentYellow, function() window:SetMinimized(true) end)
+	dotBtn(32, Theme.AccentYellow, function()
+		if window then window:SetMinimized(true) end
+	end)
 	dotBtn(50, Theme.AccentGreen, function()
 		main.Size = UDim2.fromOffset(math.floor(width * 1.25), math.floor(height * 1.25))
 	end)
@@ -349,7 +347,7 @@ function Library:CreateWindow(cfg)
 		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 13,
 	})
 
-	-- ===== TABS NGANG =====
+	-- ===== TAB BAR =====
 	local tabBar = inst("Frame", {
 		Parent = main, Size = UDim2.new(1, -24, 0, 30),
 		Position = UDim2.new(0, 12, 0, 50),
@@ -372,13 +370,12 @@ function Library:CreateWindow(cfg)
 		Position = UDim2.new(0, 12, 0, 88), BackgroundTransparency = 1, ZIndex = 11,
 	})
 
-	-- Cột trái: Fragments + mode
+	-- Cột trái: Fragments + Modes
 	local leftCol = inst("Frame", {
 		Parent = body, Size = UDim2.new(0, 230, 1, 0),
 		Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1, ZIndex = 12,
 	})
 
-	-- Fragments card
 	local fragCard = inst("Frame", {
 		Parent = leftCol, Size = UDim2.new(1, 0, 0, 96),
 		BackgroundColor3 = Theme.CardBg, BorderSizePixel = 0, ZIndex = 13,
@@ -393,7 +390,7 @@ function Library:CreateWindow(cfg)
 		Size = UDim2.new(1, -24, 0, 44), Position = UDim2.new(0, 14, 0, 14),
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 14,
 	})
-	local fragDesc = inst("TextLabel", {
+	inst("TextLabel", {
 		Parent = fragCard, Text = "Fragments",
 		Font = Enum.Font.Gotham, TextSize = 12,
 		TextColor3 = Theme.TextDim, BackgroundTransparency = 1,
@@ -401,7 +398,6 @@ function Library:CreateWindow(cfg)
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 14,
 	})
 
-	-- Live fragments update
 	task.spawn(function()
 		while task.wait(0.5) do
 			pcall(function()
@@ -415,13 +411,13 @@ function Library:CreateWindow(cfg)
 		end
 	end)
 
-	-- Mode toggles container
-	local modesTitle = inst("TextLabel", {
+	inst("TextLabel", {
 		Parent = leftCol, Text = "Modes", Font = Enum.Font.GothamBold, TextSize = 12,
 		TextColor3 = Theme.Text, BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 0, 110),
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 13,
 	})
+
 	local modesScroll = inst("ScrollingFrame", {
 		Parent = leftCol, Size = UDim2.new(1, 0, 1, -140),
 		Position = UDim2.new(0, 0, 0, 132),
@@ -429,23 +425,24 @@ function Library:CreateWindow(cfg)
 		CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 3, ScrollBarImageColor3 = Theme.TabActive, ZIndex = 13,
 	})
-	local modesLayout = inst("UIListLayout", {
+	inst("UIListLayout", {
 		Parent = modesScroll, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
 	})
 
-	-- Cột phải: Fruit > 1M
+	-- Cột phải: Fruits > 1M
 	local rightCol = inst("Frame", {
 		Parent = body, Size = UDim2.new(1, -240, 1, 0),
 		Position = UDim2.new(0, 240, 0, 0), BackgroundTransparency = 1, ZIndex = 12,
 	})
 
-	local fruitsTitle = inst("TextLabel", {
+	inst("TextLabel", {
 		Parent = rightCol, Text = "Fruits > 1,000,000",
 		Font = Enum.Font.GothamBold, TextSize = 12,
 		TextColor3 = Theme.Text, BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 0, 0),
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 13,
 	})
+
 	local fruitsScroll = inst("ScrollingFrame", {
 		Parent = rightCol, Size = UDim2.new(1, 0, 1, -24),
 		Position = UDim2.new(0, 0, 0, 22),
@@ -453,23 +450,19 @@ function Library:CreateWindow(cfg)
 		CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 3, ScrollBarImageColor3 = Theme.TabActive, ZIndex = 13,
 	})
-	local fruitsLayout = inst("UIListLayout", {
+	inst("UIListLayout", {
 		Parent = fruitsScroll, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
 	})
 
-	-- Refresh fruits mỗi 5s
 	local function refreshFruits()
 		pcall(function()
 			for _, ch in ipairs(fruitsScroll:GetChildren()) do
 				if ch:IsA("Frame") then ch:Destroy() end
 			end
-
-			local CommF = ReplicatedStorage:FindFirstChild("Remotes")
-				and ReplicatedStorage.Remotes:FindFirstChild("CommF_")
-			local inv
-			if CommF then
-				inv = CommF:InvokeServer("getInventory")
-			end
+			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			local CommF = remotes and remotes:FindFirstChild("CommF_")
+			if not CommF then return end
+			local inv = CommF:InvokeServer("getInventory")
 			if type(inv) ~= "table" then return end
 
 			local items = {}
@@ -477,7 +470,7 @@ function Library:CreateWindow(cfg)
 				if item.Type == "Blox Fruit" then
 					local price = getFruitPrice(item)
 					if price > 1000000 then
-						items[#items+1] = { name = item.Name, price = price, rarity = item.Rarity }
+						items[#items + 1] = { name = item.Name, price = price, rarity = item.Rarity }
 					end
 				end
 			end
@@ -491,7 +484,6 @@ function Library:CreateWindow(cfg)
 				})
 				addCorner(card, 8)
 
-				-- icon vuông
 				local icon = inst("Frame", {
 					Parent = card, Size = UDim2.fromOffset(30, 30),
 					Position = UDim2.new(0, 6, 0.5, -15),
@@ -500,7 +492,6 @@ function Library:CreateWindow(cfg)
 				})
 				addCorner(icon, 6)
 
-				-- tên
 				inst("TextLabel", {
 					Parent = card, Text = item.name,
 					Font = Enum.Font.GothamMedium, TextSize = 12,
@@ -508,8 +499,6 @@ function Library:CreateWindow(cfg)
 					Size = UDim2.new(0, 120, 1, 0), Position = UDim2.new(0, 44, 0, 0),
 					TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 15,
 				})
-
-				-- giá
 				inst("TextLabel", {
 					Parent = card, Text = formatNumber(item.price),
 					Font = Enum.Font.Gotham, TextSize = 11,
@@ -517,8 +506,6 @@ function Library:CreateWindow(cfg)
 					Size = UDim2.new(0, 100, 1, 0), Position = UDim2.new(0, 170, 0, 0),
 					TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 15,
 				})
-
-				-- độ hiếm
 				inst("TextLabel", {
 					Parent = card, Text = getRarityLabel(item.rarity),
 					Font = Enum.Font.GothamMedium, TextSize = 11,
@@ -529,6 +516,7 @@ function Library:CreateWindow(cfg)
 			end
 		end)
 	end
+
 	task.spawn(function()
 		refreshFruits()
 		while task.wait(5) do refreshFruits() end
@@ -552,7 +540,7 @@ function Library:CreateWindow(cfg)
 		end
 	end)
 
-	local window = { Frame = main, ScreenGui = sg }
+	window = { Frame = main, ScreenGui = sg, ModeToggles = {} }
 
 	function window:SetMinimized(minimized)
 		main.Visible = not minimized
@@ -562,6 +550,7 @@ function Library:CreateWindow(cfg)
 			local bd = overlay:FindFirstChild("Backdrop"); if bd then bd.Visible = false end
 		end
 	end
+
 	function window:SetStatus(text, active)
 		islandStatus.Text = tostring(text or "Idle")
 		islandStatus.TextColor3 = active and Theme.AccentGreen or Theme.TextDim
@@ -576,7 +565,6 @@ function Library:CreateWindow(cfg)
 		end
 	end)
 
-	-- ===== TABS =====
 	local tabs = {}
 	local openDropdowns = {}
 	Library._CloseAllDropdowns = function()
@@ -584,7 +572,6 @@ function Library:CreateWindow(cfg)
 	end
 
 	function window:CreateTab(tabName)
-		-- ẩn body mặc định; tab hiển thị nội dung trong pageScroll riêng
 		local tabPage = inst("ScrollingFrame", {
 			Parent = main,
 			Size = UDim2.new(1, -24, 1, -92),
@@ -617,7 +604,6 @@ function Library:CreateWindow(cfg)
 				t.Button.BackgroundColor3 = Theme.TabInactive
 				t.Button.TextColor3 = Theme.TabTextDim
 			end
-			-- ẩn body 2 cột khi tab khác tab chính (Auto Raid)
 			if tabName:lower() == "raid" then
 				body.Visible = true
 			else
@@ -668,9 +654,8 @@ function Library:CreateWindow(cfg)
 
 			local section = {}
 			local order = 0
-			local function nextOrder() order = order + 1 return order end
+			local function nextOrder() order = order + 1; return order end
 
-			-- TOGGLE với liquid glass
 			function section:CreateToggle(cfg)
 				cfg = cfg or {}
 				local row = inst("Frame", {
@@ -678,7 +663,6 @@ function Library:CreateWindow(cfg)
 					BackgroundColor3 = Theme.CardBg, LayoutOrder = nextOrder(), ZIndex = 14,
 				})
 				addCorner(row, 8)
-
 				inst("TextLabel", {
 					Parent = row, Text = cfg.Name or "Toggle",
 					Font = Enum.Font.Gotham, TextSize = 12,
@@ -686,20 +670,16 @@ function Library:CreateWindow(cfg)
 					Size = UDim2.new(1, -64, 1, 0), Position = UDim2.new(0, 12, 0, 0),
 					TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 15,
 				})
-
 				local sw = buildLiquidGlassSwitch(row, UDim2.fromOffset(46, 24), function(v)
 					if cfg.Callback then pcall(cfg.Callback, v) end
 				end, cfg.Default or false)
 				sw.Frame.Position = UDim2.new(1, -56, 0.5, -12)
 				sw.Frame.ZIndex = 15
-
 				row.MouseEnter:Connect(function() tween(row, TweenInfo.new(0.1), { BackgroundColor3 = Theme.CardHover }) end)
 				row.MouseLeave:Connect(function() tween(row, TweenInfo.new(0.1), { BackgroundColor3 = Theme.CardBg }) end)
-
 				return { Set = sw.Set, Get = sw.Get }
 			end
 
-			-- BUTTON
 			function section:CreateButton(cfg)
 				cfg = cfg or {}
 				local btn = inst("TextButton", {
@@ -719,7 +699,6 @@ function Library:CreateWindow(cfg)
 				return { Button = btn }
 			end
 
-			-- DROPDOWN
 			function section:CreateDropdown(cfg)
 				cfg = cfg or {}
 				local options = {}
@@ -839,7 +818,6 @@ function Library:CreateWindow(cfg)
 				return api
 			end
 
-			-- LABEL
 			function section:CreateLabel(cfg)
 				cfg = cfg or {}
 				local lbl = inst("TextLabel", {
@@ -859,13 +837,11 @@ function Library:CreateWindow(cfg)
 		return tab
 	end
 
-	-- ===== LEFT COLUMN MODE TOGGLES =====
-	-- Các toggle chính trong cột trái (Auto Raid, Auto Buy, Auto Start, Destroy Lava, Orbit)
-	local function addModeToggle(name, defaultOn, callback)
+	function window:AddModeToggle(name, defaultOn, callback)
 		local row = inst("Frame", {
 			Parent = modesScroll, Size = UDim2.new(1, -6, 0, 34),
 			BackgroundColor3 = Theme.CardBg, BorderSizePixel = 0,
-			LayoutOrder = #modesScroll:GetChildren(), ZIndex = 14,
+			LayoutOrder = #modesScroll:GetChildren() + 1, ZIndex = 14,
 		})
 		addCorner(row, 8)
 
@@ -883,12 +859,9 @@ function Library:CreateWindow(cfg)
 		row.MouseEnter:Connect(function() tween(row, TweenInfo.new(0.1), { BackgroundColor3 = Theme.CardHover }) end)
 		row.MouseLeave:Connect(function() tween(row, TweenInfo.new(0.1), { BackgroundColor3 = Theme.CardBg }) end)
 
+		window.ModeToggles[name] = sw
 		return sw
 	end
-
-	-- Xuất ra window để Raid gắn callback
-	window.AddModeToggle = addModeToggle
-	window.ModeToggles = {}
 
 	return window
 end
