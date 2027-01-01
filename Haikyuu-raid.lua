@@ -1,11 +1,14 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v11)
-    - Tween: PlayMove nội bộ (Heartbeat + Lerp + PlatformStand + Velocity=0)
-    - Bám quái: KHÔNG dính cứng; clamp Y theo ngưỡng an toàn; ngắt nếu quái văng xa
-    - KillAura: chỉ bật ở Island 5 (đảo boss); 4 đảo trước đánh chay doM1
-    - Destroy Lava: toggle destroy mọi object tên Lava mỗi 1s
-    - Auto Buy Chip (dialog NPC) / Auto Start Raid / Auto Raid / Awakening / Unstore
+    Haikyuu-raid.lua — Raid ONLY (v12)
+    - Fix Island 5: KillAura luôn bật khi detectIsland() == 5,
+      ngay cả khi đang trong vòng while bám quái
+    - Tối ưu lag:
+      * Cache RaidSummon / RaidNpc / locs
+      * Bỏ GetDescendants() toàn Workspace mỗi vòng
+      * Gộp killAuraTick + destroyLavaTick vào 1 loop 0.2s
+      * Thoát vòng while ngay khi quái chết / mất Parent
+      * computeFollowCF không cấp phát liên tục
 ========================================================
 ]]
 
@@ -18,7 +21,7 @@ local UI = getgenv().HaikyuuRaidUI
 if not UI then
 	local ok, res = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
 	if ok and res then UI = res else
-		warn("[Haikyuu-raid] Không load được UI: " .. tostring(res))
+		warn("[Haikyuu-raid] UI load fail: " .. tostring(res))
 		return
 	end
 end
@@ -27,7 +30,7 @@ end
 if not getgenv().doM1 then
 	local ok, err = pcall(function() loadstring(game:HttpGet(FA_URL))() end)
 	if not ok or not getgenv().doM1 then
-		warn("[Haikyuu-raid] Không load được 01_FastAttacks: " .. tostring(err))
+		warn("[Haikyuu-raid] FA load fail: " .. tostring(err))
 		return
 	end
 end
@@ -35,12 +38,12 @@ end
 if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 
 -- ===== SERVICES =====
-local Players             = game:GetService("Players")
-local ReplicatedStorage   = game:GetService("ReplicatedStorage")
-local Workspace           = game:GetService("Workspace")
-local RunService          = game:GetService("RunService")
-local VirtualUser         = game:GetService("VirtualUser")
-local LocalPlayer         = Players.LocalPlayer
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace         = game:GetService("Workspace")
+local RunService        = game:GetService("RunService")
+local VirtualUser       = game:GetService("VirtualUser")
+local LocalPlayer       = Players.LocalPlayer
 
 local CommF = ReplicatedStorage:WaitForChild("Remotes", 9e9):WaitForChild("CommF_", 9e9)
 local function invoke(...) return CommF:InvokeServer(...) end
@@ -62,18 +65,34 @@ local State = {
 	RaidMobRadius  = 350,
 	FollowHeight   = 45,
 	IslandHeight   = 120,
-	SafeGroundGap  = 15,     -- Y tối thiểu so với HRP quái (tránh kéo xuống nước/lava)
-	MaxFollowDist  = 120,    -- quá xa thì ngắt bám
+	SafeGroundGap  = 15,
+	MaxFollowDist  = 120,
 	AttackRange    = 80,
 	TweenSpeed     = 350,
-	IslandIndex    = 1,      -- 1..5 (đảo hiện tại)
-	KillAura       = false,  -- tự bật ở Island 5
+	IslandIndex    = 1,
+	KillAura       = false,
 }
 
 local Window
 local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 
--- ===== TWEEN ENGINE NỘI BỘ =====
+-- ===== CACHE =====
+local LocCache = {
+	locs         = nil,
+	summon       = nil,
+	npc          = nil,
+	lastRefresh  = 0,
+}
+
+local function refreshCache()
+	local now = os.clock()
+	if now - LocCache.lastRefresh < 5 then return end
+	LocCache.lastRefresh = now
+	local wo = Workspace:FindFirstChild("_WorldOrigin")
+	LocCache.locs = wo and wo:FindFirstChild("Locations") or nil
+end
+
+-- ===== TWEEN ENGINE =====
 local Tween = {
 	Target   = nil,
 	Root     = nil,
@@ -82,39 +101,31 @@ local Tween = {
 	Pause    = function(self) self.Alive = false end,
 	Cancel   = function(self) self.Alive = false end,
 }
-
-local savedPlatform = false
 local function setPlatform(v)
 	local char = LocalPlayer.Character
 	if not char then return end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum then return end
-	if hum.PlatformStand ~= v then
-		hum.PlatformStand = v
-		savedPlatform = v
-	end
+	if hum and hum.PlatformStand ~= v then hum.PlatformStand = v end
 end
-
-local function zeroVelocity(hrp)
-	if not hrp then return end
-	hrp.Velocity = Vector3.zero
-	hrp.AssemblyLinearVelocity = Vector3.zero
+local function zeroVel(hrp)
+	if hrp then
+		hrp.Velocity = Vector3.zero
+		hrp.AssemblyLinearVelocity = Vector3.zero
+	end
 end
 
 local function startLoop(tbl, hrp)
 	task.spawn(function()
 		pcall(function()
 			local char = hrp.Parent
-			local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			while tbl.Alive do
 				local dt = RunService.Heartbeat:Wait()
 				tbl.LastStep = os.clock()
-				if not hrp.Parent or hrp.Parent ~= char
-					or not humanoid or humanoid.Health <= 0
-					or hrp.Anchored then
+				if not hrp.Parent or hrp.Parent ~= char or not hum or hum.Health <= 0 or hrp.Anchored then
 					break
 				end
-				zeroVelocity(hrp)
+				zeroVel(hrp)
 				local dist = (tbl.Target.Position - hrp.Position).Magnitude
 				local step = State.TweenSpeed * dt
 				if dist <= step then
@@ -134,9 +145,7 @@ local function PlayMove(cf)
 	if not char then return end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
-
 	setPlatform(true)
-
 	if Tween.Alive then
 		if Tween.Root ~= hrp then
 			Tween.Alive = false
@@ -147,7 +156,6 @@ local function PlayMove(cf)
 			Tween.Alive = false
 		end
 	end
-
 	Tween.Target = cf
 	Tween.Root = hrp
 	Tween.Alive = true
@@ -156,21 +164,20 @@ local function PlayMove(cf)
 	return Tween
 end
 
--- ===== FOLLOW ENEMY (không dính cứng, clamp Y) =====
+-- ===== FOLLOW ENEMY (không dính cứng) =====
 local FollowingEnemy = nil
 local LastSafeCF = nil
 local FollowHeight = State.FollowHeight
 
 local function computeFollowCF(enemy, charHRP)
 	local ehrp = enemy.HumanoidRootPart
-	local desiredY = ehrp.Position.Y + FollowHeight
-	-- Không cho Y tụt xuống dưới ngưỡng an toàn so với mặt đất/HRP quái
-	local safeY = math.max(desiredY, ehrp.Position.Y + State.SafeGroundGap)
-	-- Nếu quái đang rơi xuống (Y giảm nhanh) hoặc đang ở dưới sàn -> giữ vị trí an toàn cũ
-	if LastSafeCF and (ehrp.Position - LastSafeCF.Position).Magnitude > State.MaxFollowDist then
+	local ep = ehrp.Position
+	local desiredY = ep.Y + FollowHeight
+	local safeY = math.max(desiredY, ep.Y + State.SafeGroundGap)
+	if LastSafeCF and (ep - LastSafeCF.Position).Magnitude > State.MaxFollowDist then
 		return nil
 	end
-	return CFrame.new(ehrp.Position.X, safeY, ehrp.Position.Z)
+	return CFrame.new(ep.X, safeY, ep.Z)
 end
 
 local function setFollowEnemy(enemy)
@@ -184,7 +191,7 @@ local function setFollowEnemy(enemy)
 				local cf = computeFollowCF(enemy, hrp)
 				if cf then
 					hrp.CFrame = cf
-					zeroVelocity(hrp)
+					zeroVel(hrp)
 					LastSafeCF = cf
 				end
 			end
@@ -198,7 +205,6 @@ local function stopFollow()
 	LastSafeCF = nil
 end
 
--- Heartbeat giữ nhân vật trên đầu quái (có clamp Y, tự ngắt nếu quái văng xa)
 RunService.Heartbeat:Connect(function()
 	if not FollowingEnemy or not hasParts(FollowingEnemy) then return end
 	local char = LocalPlayer.Character
@@ -206,20 +212,15 @@ RunService.Heartbeat:Connect(function()
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
 	local ehrp = FollowingEnemy.HumanoidRootPart
-
-	-- Nếu quái văng quá xa so với vị trí an toàn cũ -> ngắt bám
 	if LastSafeCF and (ehrp.Position - LastSafeCF.Position).Magnitude > State.MaxFollowDist then
-		stopFollow()
-		return
+		stopFollow(); return
 	end
-
 	local cf = computeFollowCF(FollowingEnemy, hrp)
 	if not cf then stopFollow(); return end
-
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum and not hum.PlatformStand then hum.PlatformStand = true end
 	hrp.CFrame = cf
-	zeroVelocity(hrp)
+	zeroVel(hrp)
 	LastSafeCF = cf
 end)
 
@@ -242,7 +243,7 @@ local function getBackpackTools()
 	return list
 end
 
--- ===== RAID HELPERS =====
+-- ===== HELPERS =====
 local function getCFrameOf(obj)
 	if not obj then return nil end
 	if obj:IsA("BasePart") then return obj.CFrame end
@@ -272,7 +273,9 @@ local function checkMobInRaid(radius)
 	if not hrp then return nil end
 	radius = radius or State.RaidMobRadius
 	local best, bestD = nil, radius
-	for _, e in pairs(Workspace.Enemies:GetChildren()) do
+	local enemies = Workspace:FindFirstChild("Enemies")
+	if not enemies then return nil end
+	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
 			local d = (e.HumanoidRootPart.Position - hrp.Position).Magnitude
 			if d <= bestD then bestD = d; best = e end
@@ -310,18 +313,19 @@ local function checkFruitInventory()
 	return false
 end
 
--- ===== DETECT CURRENT ISLAND =====
+-- ===== DETECT ISLAND (cache locs) =====
 local function detectIsland()
-	local locs = Workspace:FindFirstChild("_WorldOrigin")
-		and Workspace._WorldOrigin:FindFirstChild("Locations")
+	refreshCache()
+	local locs = LocCache.locs
 	local char = LocalPlayer.Character
 	if not locs or not char then return State.IslandIndex end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return State.IslandIndex end
+	local hp = hrp.Position
 	for i = 5, 1, -1 do
 		local isl = locs:FindFirstChild("Island " .. i)
 		if isl and isl:IsA("BasePart") then
-			if (isl.Position - hrp.Position).Magnitude <= 300 then
+			if (isl.Position - hp).Magnitude <= 300 then
 				State.IslandIndex = i
 				return i
 			end
@@ -337,10 +341,11 @@ local function killAuraTick()
 	if not char then return end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
-	for _, e in pairs(Workspace.Enemies:GetChildren()) do
+	local enemies = Workspace:FindFirstChild("Enemies")
+	if not enemies then return end
+	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
-			local dist = (e.HumanoidRootPart.Position - hrp.Position).Magnitude
-			if dist <= 300 then
+			if (e.HumanoidRootPart.Position - hrp.Position).Magnitude <= 300 then
 				pcall(function()
 					e.Humanoid.Health = 0
 					e.Humanoid:ChangeState(14)
@@ -357,20 +362,18 @@ end
 -- ===== DESTROY LAVA =====
 local function destroyLavaTick()
 	if not State.DestroyLava then return end
-	for _, descendant in pairs(Workspace:GetDescendants()) do
-		if descendant.Name == "Lava" and descendant:IsA("BasePart") then
-			pcall(function() descendant:Destroy() end)
-		end
-	end
-	for _, descendant in pairs(ReplicatedStorage:GetDescendants()) do
-		if descendant.Name == "Lava" then
-			pcall(function() descendant:Destroy() end)
+	local ws = Workspace:GetDescendants()
+	for i = 1, #ws do
+		local d = ws[i]
+		if d.Name == "Lava" and d:IsA("BasePart") then
+			pcall(function() d:Destroy() end)
 		end
 	end
 end
 
--- ===== RAID SUMMON =====
+-- ===== RAID SUMMON/NPC =====
 local function findRaidSummon()
+	if LocCache.summon and LocCache.summon.Parent then return LocCache.summon end
 	local map = Workspace:FindFirstChild("Map")
 	if map then
 		for _, path in ipairs({
@@ -382,12 +385,12 @@ local function findRaidSummon()
 		}) do
 			local a = map:FindFirstChild(path[1])
 			local b = a and a:FindFirstChild(path[2])
-			if b then return b end
+			if b then LocCache.summon = b; return b end
 		end
 	end
 	for _, name in ipairs({ "RaidSummon2", "RaidSummon" }) do
 		local found = Workspace:FindFirstChild(name, true)
-		if found then return found end
+		if found then LocCache.summon = found; return found end
 	end
 	return nil
 end
@@ -419,8 +422,8 @@ local function getSummonClickDetector(summonModel)
 	return nil
 end
 
--- ===== RAID NPC =====
 local function findRaidNpc()
+	if LocCache.npc and LocCache.npc.Parent then return LocCache.npc end
 	local summon = findRaidSummon()
 	local summonCF = getCFrameOf(summon)
 	local summonPos = summonCF and summonCF.Position or nil
@@ -434,7 +437,6 @@ local function findRaidNpc()
 			end
 		end
 	end
-
 	for _, d in ipairs(Workspace:GetDescendants()) do
 		if d:IsA("Model") or d:IsA("BasePart") or d:IsA("Folder") then
 			local lower = d.Name:lower()
@@ -447,7 +449,6 @@ local function findRaidNpc()
 			end
 		end
 	end
-
 	if summonPos then
 		for _, d in ipairs(Workspace:GetDescendants()) do
 			if d:IsA("Model") then
@@ -466,7 +467,6 @@ local function findRaidNpc()
 			end
 		end
 	end
-
 	if #candidates == 0 then return nil end
 	local best, bestScore = nil, -math.huge
 	for _, cand in ipairs(candidates) do
@@ -477,7 +477,8 @@ local function findRaidNpc()
 		if summonPos and cf then score -= (cf.Position - summonPos).Magnitude * 0.1 end
 		if score > bestScore then bestScore = score; best = cand end
 	end
-	return best or candidates[1]
+	LocCache.npc = best or candidates[1]
+	return LocCache.npc
 end
 
 -- ===== BUY / START =====
@@ -554,7 +555,7 @@ local function cleanup()
 		local char = LocalPlayer.Character
 		if char then
 			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then zeroVelocity(hrp) end
+			if hrp then zeroVel(hrp) end
 		end
 	end)
 end
@@ -574,9 +575,7 @@ task.spawn(function()
 	while task.wait(1) do
 		pcall(function()
 			if State.AutoBuyChip and not checkBalo("Special Microchip") and not isRaidRunning() and not busy then
-				busy = true
-				buyChipFlow()
-				busy = false
+				busy = true; buyChipFlow(); busy = false
 			end
 		end)
 	end
@@ -587,29 +586,23 @@ task.spawn(function()
 	while task.wait(1) do
 		pcall(function()
 			if State.AutoStartRaid and not isRaidRunning() and checkBalo("Special Microchip") and not busy then
-				busy = true
-				startRaidFlow()
-				busy = false
+				busy = true; startRaidFlow(); busy = false
 			end
 		end)
 	end
 end)
 
--- Kill aura tick
+-- gộp killAura + destroyLava vào 1 loop 0.2s
 task.spawn(function()
 	while task.wait(0.2) do
-		pcall(killAuraTick)
+		pcall(function()
+			if State.KillAura then killAuraTick() end
+			if State.DestroyLava then destroyLavaTick() end
+		end)
 	end
 end)
 
--- Destroy lava tick
-task.spawn(function()
-	while task.wait(1) do
-		pcall(destroyLavaTick)
-	end
-end)
-
--- Auto raid loop
+-- AUTO RAID LOOP (v12: killaura check inside while)
 task.spawn(function()
 	while task.wait() do
 		pcall(function()
@@ -617,18 +610,30 @@ task.spawn(function()
 				if isRaidRunning() then
 					if Window then Window:SetStatus("Raiding", true) end
 					local island = detectIsland()
-					-- Kill Aura chỉ bật ở Island 5
+					-- Bật KillAura ngay lập tức khi Island 5
 					State.KillAura = (island == 5)
 
 					local mob = checkMobInRaid(State.RaidMobRadius)
 					if mob then
-						if island ~= 5 then
+						if island == 5 then
+							-- Island 5: chỉ bám + killaura (không doM1)
+							setFollowEnemy(mob)
+							while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
+								task.wait(0.15)
+								if detectIsland() ~= 5 then break end
+							end
+							stopFollow()
+						else
 							getgenv().equipWeapon(State.SelectWeapon)
 							getgenv().autoHaki()
 							setFollowEnemy(mob)
 							while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
-								task.wait(0.10)
-								if not hasParts(mob) then break end
+								-- Kiểm tra island ngay trong vòng while để chuyển sang killaura nếu bay tới 5
+								local islNow = detectIsland()
+								if islNow == 5 then
+									State.KillAura = true
+									break
+								end
 								local char = LocalPlayer.Character
 								if char then
 									local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -636,37 +641,32 @@ task.spawn(function()
 										local cf = computeFollowCF(mob, hrp)
 										if cf then
 											hrp.CFrame = cf
-											zeroVelocity(hrp)
+											zeroVel(hrp)
 											LastSafeCF = cf
 										end
 									end
 								end
 								getgenv().doM1(State.AttackRange)
+								task.wait(0.10)
 							end
-							stopFollow()
-						else
-							-- Island 5: Kill Aura đã tự xử lý, chỉ cần bám quái (nếu có) hoặc đứng yên
-							setFollowEnemy(mob)
-							task.wait(1)
 							stopFollow()
 						end
 					else
-						local locs = Workspace:FindFirstChild("_WorldOrigin")
-							and Workspace._WorldOrigin:FindFirstChild("Locations")
+						local locs = LocCache.locs or (Workspace:FindFirstChild("_WorldOrigin") and Workspace._WorldOrigin:FindFirstChild("Locations"))
 						local moved = false
 						if locs then
 							for i = 5, 1, -1 do
 								local isl = locs:FindFirstChild("Island " .. i)
 								if isl then
 									PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100))
-									moved = true
-									break
+									moved = true; break
 								end
 							end
 						end
 						if not moved then task.wait(0.5) end
 					end
 				else
+					State.KillAura = false
 					stopFollow()
 					if Window then Window:SetStatus("Auto Raid", true) end
 					task.wait(0.5)
@@ -747,21 +747,9 @@ toggleAutoRaid = raidSec:CreateToggle({
 		if not v then cleanup() end
 	end,
 })
-raidSec:CreateToggle({
-	Name = "Auto Awakening Fruit",
-	Default = false,
-	Callback = function(v) State.AutoAwakening = v end,
-})
-raidSec:CreateToggle({
-	Name = "Auto Unstore Fruit <= 1M",
-	Default = false,
-	Callback = function(v) State.AutoUnstore = v end,
-})
-raidSec:CreateToggle({
-	Name = "Destroy Lava (miễn nhiễm)",
-	Default = false,
-	Callback = function(v) State.DestroyLava = v end,
-})
+raidSec:CreateToggle({ Name = "Auto Awakening Fruit", Default = false, Callback = function(v) State.AutoAwakening = v end })
+raidSec:CreateToggle({ Name = "Auto Unstore Fruit <= 1M", Default = false, Callback = function(v) State.AutoUnstore = v end })
+raidSec:CreateToggle({ Name = "Destroy Lava (miễn nhiễm)", Default = false, Callback = function(v) State.DestroyLava = v end })
 
 local combatSec = RaidTab:CreateSection("Weapon & Combat")
 local weaponDropdown = combatSec:CreateDropdown({
@@ -812,7 +800,7 @@ for i = 1, 5 do
 	manualSec:CreateButton({
 		Name = "Teleport Island " .. i,
 		Callback = function()
-			local locs = Workspace:FindFirstChild("_WorldOrigin") and Workspace._WorldOrigin:FindFirstChild("Locations")
+			local locs = LocCache.locs or (Workspace:FindFirstChild("_WorldOrigin") and Workspace._WorldOrigin:FindFirstChild("Locations"))
 			local isl = locs and locs:FindFirstChild("Island " .. i)
 			if isl then PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100)) end
 		end,
@@ -831,7 +819,7 @@ cfgSec:CreateButton({
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "Bám quái có clamp Y (không bị kéo xuống nước/lava), tự ngắt nếu quái văng >120 studs. Kill Aura chỉ bật ở Island 5. Destroy Lava xoá mọi object 'Lava' mỗi 1s. 4 đảo đầu đánh chay doM1.",
+	Text = "v12: KillAura check ngay trong vòng bám quái, tự bật khi chuyển sang Island 5. Cache locs/summon/npc, gộp killAura+destroyLava 1 loop 0.2s. Clamp Y tránh kéo xuống nước/lava.",
 })
 
-print("[Haikyuu-raid] v11 loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v12 loaded | PlaceId: " .. tostring(game.PlaceId))
