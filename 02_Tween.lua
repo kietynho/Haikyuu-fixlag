@@ -1,15 +1,13 @@
 --[[
-    TweenLib — dựa trên PlayMove của script gốc
-    - Heartbeat lerp trực tiếp lên HRP
-    - Có chống chồng chéo + tự dọn khi chết/Anchored
-    - Có Pause/Cancel + TweenSpeed()
+    TweenLib v2 — chống rơi khi bay
+    - Thêm Velocity = 0 mỗi frame
+    - Giữ nguyên cơ chế Heartbeat + Lerp
 ]]
 
 local RunService = game:GetService("RunService")
 local Players    = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
--- Tốc độ tween (studs/giây) — thay đổi qua đây nếu muốn nhanh/chậm
 local SPEED = 350
 
 local Tween = {
@@ -34,6 +32,10 @@ local function startLoop(tbl, hrp)
                     or hrp.Anchored then
                     break
                 end
+                -- CHỐNG RƠI: triệt vận tốc mỗi frame
+                hrp.Velocity = Vector3.zero
+                hrp.AssemblyLinearVelocity = Vector3.zero
+
                 local dist = (tbl.Target.Position - hrp.Position).Magnitude
                 local step = SPEED * dt
                 if dist <= step then
@@ -54,7 +56,6 @@ local function PlayMove(cf)
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
 
-    -- Nếu tween cũ đang chạy trong 0.5s qua -> chỉ cập nhật Target
     if Tween.Alive then
         if Tween.Root ~= hrp then
             Tween.Alive = false
@@ -70,7 +71,6 @@ local function PlayMove(cf)
     Tween.Root = hrp
     Tween.Alive = true
     Tween.LastStep = os.clock()
-
     startLoop(Tween, hrp)
     return Tween
 end
@@ -79,7 +79,6 @@ local function TweenSpeed()
     return SPEED
 end
 
--- Đưa ra global để dùng từ các script khác
 getgenv().PlayMove = PlayMove
 getgenv().TweenSpeed = TweenSpeed
 getgenv().Tween = Tween
