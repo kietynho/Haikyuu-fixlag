@@ -1,38 +1,50 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v13 — optimized)
-    Tối ưu:
-      - 1 Heartbeat duy nhất (gộp follow + playmove)
-      - Không GetDescendants() toàn Workspace mỗi vòng
-      - Destroy Lava dùng DescendantAdded + poll 3s
-      - Cache Island 1..5, RaidSummon, RaidNpc
-      - KillAura chỉ set size 1 lần / quái (_KA)
-      - doM1 gọi trực tiếp, không lồng task.wait
+    Haikyuu-raid.lua — Raid ONLY (v14)
+    - Gọi 3 raw:
+        Raid-UI.lua        -> UI galaxy
+        02_Tween.lua       -> PlayMove + OrbitEnemy
+        01_FastAttacks.lua -> doM1 / equipWeapon / autoHaki / setAutoHaki
+    - Bám quái: dùng OrbitEnemy (spin quanh quái, giữ Y ban đầu)
+    - KillAura: chỉ Island 5
+    - Destroy Lava: poll 3s, scan nông
+    - Cache island/summon/npc/enemies
 ========================================================
 ]]
 
--- ===== LOAD UI / FA =====
+-- ===== RAW URLS =====
 local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
+local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
 local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
 
+-- ===== LOAD UI =====
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
 	local ok, res = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
 	if ok and res then UI = res else warn("[Raid] UI fail: "..tostring(res)); return end
 end
+
+-- ===== LOAD TWEEN =====
+if not getgenv().PlayMove then
+	local ok, err = pcall(function() loadstring(game:HttpGet(TW_URL))() end)
+	if not ok or not getgenv().PlayMove then warn("[Raid] Tween fail: "..tostring(err)); return end
+end
+
+-- ===== LOAD FAST ATTACKS =====
 if not getgenv().doM1 then
 	local ok, err = pcall(function() loadstring(game:HttpGet(FA_URL))() end)
 	if not ok or not getgenv().doM1 then warn("[Raid] FA fail: "..tostring(err)); return end
 end
+
 if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 
 -- ===== SERVICES =====
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace         = game:GetService("Workspace")
-local RunService        = game:GetService("RunService")
 local VirtualUser       = game:GetService("VirtualUser")
 local LocalPlayer       = Players.LocalPlayer
+
 local CommF = ReplicatedStorage:WaitForChild("Remotes", 9e9):WaitForChild("CommF_", 9e9)
 local function invoke(...) return CommF:InvokeServer(...) end
 local function hasParts(m) return m and m:FindFirstChild("HumanoidRootPart") and m:FindFirstChild("Humanoid") end
@@ -42,23 +54,18 @@ local State = {
 	AutoRaid=false, AutoBuyChip=false, AutoStartRaid=false, AutoAwakening=false,
 	AutoUnstore=false, AutoHaki=true, DestroyLava=false,
 	SelectChip="Flame", SelectWeapon="Auto: Melee",
-	RaidMobRadius=350, FollowHeight=45, IslandHeight=120,
-	SafeGroundGap=15, MaxFollowDist=120, AttackRange=80,
-	TweenSpeed=350, IslandIndex=1, KillAura=false,
+	RaidMobRadius=350, FollowHeight=45, OrbitRadius=20,
+	IslandHeight=120, AttackRange=80, IslandIndex=1, KillAura=false,
+	OrbitOn=true,
 }
 local Window
 local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 
 -- ===== CACHE =====
 local Cache = {
-	islands   = {},        -- [1..5] = BasePart
-	islandsRefreshed = 0,
-	summon    = nil,
-	npc       = nil,
-	npcName   = nil,
-	enemies   = nil,       -- Workspace.Enemies ref
+	islands = {}, islandsRefreshed = 0,
+	summon = nil, npc = nil, enemies = nil,
 }
-
 local function refreshIslands()
 	local now = os.clock()
 	if now - Cache.islandsRefreshed < 5 then return end
@@ -66,118 +73,9 @@ local function refreshIslands()
 	local wo = Workspace:FindFirstChild("_WorldOrigin")
 	local locs = wo and wo:FindFirstChild("Locations")
 	if locs then
-		for i = 1, 5 do
-			Cache.islands[i] = locs:FindFirstChild("Island "..i)
-		end
+		for i = 1, 5 do Cache.islands[i] = locs:FindFirstChild("Island "..i) end
 	end
-	if not Cache.enemies then
-		Cache.enemies = Workspace:FindFirstChild("Enemies")
-	end
-end
-
--- ===== 1 HEARTBEAT DUY NHẤT =====
-local Follow = { enemy = nil, lastSafe = nil, active = false }
-local Tween = {
-	target=nil, root=nil, alive=false, lastStep=0, lastCframe=nil,
-	Pause=function(self) self.alive=false end,
-	Cancel=function(self) self.alive=false end,
-}
-
-local function setPlatform(v)
-	local c = LocalPlayer.Character
-	if not c then return end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	if h and h.PlatformStand ~= v then h.PlatformStand = v end
-end
-
-local function zeroVel(hrp)
-	hrp.Velocity = Vector3.zero
-	hrp.AssemblyLinearVelocity = Vector3.zero
-end
-
-RunService.Heartbeat:Connect(function(dt)
-	-- 1) FOLLOW QUÁI
-	if Follow.enemy and hasParts(Follow.enemy) then
-		local char = LocalPlayer.Character
-		if char then
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				local ehrp = Follow.enemy.HumanoidRootPart
-				local ep = ehrp.Position
-				if Follow.lastSafe and (ep - Follow.lastSafe.Position).Magnitude > State.MaxFollowDist then
-					Follow.enemy = nil; Follow.active = false
-				else
-					local safeY = math.max(ep.Y + State.FollowHeight, ep.Y + State.SafeGroundGap)
-					local cf = CFrame.new(ep.X, safeY, ep.Z)
-					hrp.CFrame = cf
-					zeroVel(hrp)
-					local h = char:FindFirstChildOfClass("Humanoid")
-					if h and not h.PlatformStand then h.PlatformStand = true end
-					Follow.lastSafe = cf
-				end
-			end
-		end
-	elseif Follow.active then
-		Follow.enemy = nil; Follow.active = false
-		setPlatform(false)
-	end
-
-	-- 2) TWEEN (PlayMove nội bộ)
-	if Tween.alive and Tween.root and Tween.target then
-		local hrp = Tween.root
-		if not hrp.Parent or hrp.Anchored then
-			Tween.alive = false
-		else
-			Tween.lastStep = os.clock()
-			zeroVel(hrp)
-			local dist = (Tween.target.Position - hrp.Position).Magnitude
-			local step = State.TweenSpeed * dt
-			if dist <= step then
-				hrp.CFrame = Tween.target
-				Tween.alive = false
-			else
-				hrp.CFrame = hrp.CFrame:Lerp(Tween.target, step / dist)
-			end
-		end
-	end
-end)
-
-local function PlayMove(cf)
-	local char = LocalPlayer.Character
-	if not char then return end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
-	setPlatform(true)
-	if Tween.alive then
-		if Tween.root ~= hrp then Tween.alive = false
-		elseif os.clock() - Tween.lastStep < 0.5 then Tween.target = cf; return end
-		else Tween.alive = false end
-	end
-	Tween.target = cf; Tween.root = hrp; Tween.alive = true; Tween.lastStep = os.clock()
-end
-
--- ===== FOLLOW =====
-local function setFollowEnemy(enemy)
-	Follow.enemy = enemy
-	Follow.active = true
-	if enemy and hasParts(enemy) then
-		local char = LocalPlayer.Character
-		if char then
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				local ep = enemy.HumanoidRootPart.Position
-				local cf = CFrame.new(ep.X, math.max(ep.Y + State.FollowHeight, ep.Y + State.SafeGroundGap), ep.Z)
-				hrp.CFrame = cf
-				zeroVel(hrp)
-				Follow.lastSafe = cf
-			end
-		end
-		setPlatform(true)
-	end
-end
-local function stopFollow()
-	Follow.enemy = nil; Follow.active = false; Follow.lastSafe = nil
-	setPlatform(false)
+	if not Cache.enemies then Cache.enemies = Workspace:FindFirstChild("Enemies") end
 end
 
 -- ===== WEAPON LIST =====
@@ -231,13 +129,14 @@ local function checkMobInRaid(radius)
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
 	if not enemies then return nil end
 	radius = radius or State.RaidMobRadius
-	local best, bestD = nil, radius
+	local best, bestD2 = nil, radius*radius
 	local hp = hrp.Position
 	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
 			local ep = e.HumanoidRootPart.Position
-			local d = (ep.X-hp.X)^2 + (ep.Y-hp.Y)^2 + (ep.Z-hp.Z)^2
-			if d <= bestD*bestD then bestD = math.sqrt(d); best = e end
+			local dx, dy, dz = ep.X-hp.X, ep.Y-hp.Y, ep.Z-hp.Z
+			local d2 = dx*dx + dy*dy + dz*dz
+			if d2 <= bestD2 then bestD2 = d2; best = e end
 		end
 	end
 	return best
@@ -264,7 +163,7 @@ local function checkFruitInventory()
 	return false
 end
 
--- ===== DETECT ISLAND (cache) =====
+-- ===== DETECT ISLAND =====
 local function detectIsland()
 	refreshIslands()
 	local char = LocalPlayer.Character
@@ -275,8 +174,7 @@ local function detectIsland()
 	for i = 5, 1, -1 do
 		local isl = Cache.islands[i]
 		if isl and isl:IsA("BasePart") then
-			local d = (isl.Position - hp).Magnitude
-			if d <= 300 then State.IslandIndex = i; return i end
+			if (isl.Position - hp).Magnitude <= 300 then State.IslandIndex = i; return i end
 		end
 	end
 	return State.IslandIndex
@@ -312,7 +210,7 @@ local function killAuraTick()
 	end
 end
 
--- ===== DESTROY LAVA (tối ưu) =====
+-- ===== DESTROY LAVA =====
 local function destroyLavaPass()
 	local toDestroy = {}
 	local function scan(parent, depth)
@@ -329,7 +227,7 @@ local function destroyLavaPass()
 	for i = 1, #toDestroy do pcall(function() toDestroy[i]:Destroy() end) end
 end
 
--- ===== SUMMON / NPC (cache) =====
+-- ===== SUMMON / NPC =====
 local function findRaidSummon()
 	if Cache.summon and Cache.summon.Parent then return Cache.summon end
 	local map = Workspace:FindFirstChild("Map")
@@ -389,7 +287,6 @@ local function findRaidNpc()
 			if cf and cf.Position.Magnitude > 5 then seen[o]=true; candidates[#candidates+1]=o end
 		end
 	end
-	-- tìm theo tên (chỉ quét Map nếu có)
 	local map = Workspace:FindFirstChild("Map")
 	if map then
 		for _, d in ipairs(map:GetDescendants()) do
@@ -444,7 +341,7 @@ local function buyChipFlow()
 	local npc = findRaidNpc()
 	if npc then
 		local cf = getCFrameOf(npc)
-		if cf then PlayMove(cf * CFrame.new(0,3,3)); task.wait(0.3) end
+		if cf then getgenv().PlayMove(cf * CFrame.new(0,3,3)); task.wait(0.3) end
 	end
 	return tryBuyChipRemotes(State.SelectChip)
 end
@@ -454,7 +351,7 @@ local function startRaidFlow()
 	if not s then return false end
 	local bp = getSummonButtonPart(s)
 	local cf = getCFrameOf(bp or s)
-	if cf then PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
+	if cf then getgenv().PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
 	local cd = getSummonClickDetector(s)
 	if cd then fireclickdetector(cd); task.wait(1); return isRaidRunning() end
 	return false
@@ -479,13 +376,14 @@ end
 -- ===== CLEANUP =====
 local function cleanup()
 	pcall(function()
-		Follow.enemy = nil; Follow.active = false; Follow.lastSafe = nil
-		Tween.alive = false
-		setPlatform(false)
+		if getgenv().StopOrbit then getgenv().StopOrbit() end
+		if getgenv().Tween then getgenv().Tween.alive = false end
 		local c = LocalPlayer.Character
 		if c then
+			local h = c:FindFirstChildOfClass("Humanoid")
+			if h then h.PlatformStand = false end
 			local hrp = c:FindFirstChild("HumanoidRootPart")
-			if hrp then zeroVel(hrp) end
+			if hrp then hrp.Velocity = Vector3.zero; hrp.AssemblyLinearVelocity = Vector3.zero end
 		end
 	end)
 end
@@ -532,7 +430,6 @@ task.spawn(function()
 	end
 end)
 
--- KillAura + Destroy Lava: 1 loop, 0.3s
 task.spawn(function()
 	while task.wait(0.3) do
 		pcall(function()
@@ -553,38 +450,41 @@ task.spawn(function()
 		pcall(function()
 			if not State.AutoRaid then
 				State.KillAura = false
-				stopFollow()
+				if getgenv().StopOrbit then getgenv().StopOrbit() end
 				if Window then Window:SetStatus("Idle", false) end
 				return
 			end
 			if not isRaidRunning() then
 				State.KillAura = false
-				stopFollow()
+				if getgenv().StopOrbit then getgenv().StopOrbit() end
 				if Window then Window:SetStatus("Auto Raid", true) end
 				return
 			end
-
 			if Window then Window:SetStatus("Raiding", true) end
+
 			local island = detectIsland()
 			State.KillAura = (island == 5)
 
 			local mob = checkMobInRaid(State.RaidMobRadius)
 			if mob then
 				if island == 5 then
-					setFollowEnemy(mob)
-					return -- killauraTick lo phần damage
+					if State.OrbitOn then getgenv().OrbitEnemy(mob, State.FollowHeight, State.OrbitRadius) end
+					return -- killaura lo damage
 				end
 				getgenv().equipWeapon(State.SelectWeapon)
 				getgenv().autoHaki()
-				setFollowEnemy(mob)
+				if State.OrbitOn then
+					getgenv().OrbitEnemy(mob, State.FollowHeight, State.OrbitRadius)
+				else
+					getgenv().PlayMove(mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0))
+				end
 				getgenv().doM1(State.AttackRange)
 			else
-				-- không có mob -> bay sang đảo (ưu tiên đảo 5 -> 1)
 				refreshIslands()
 				for i = 5, 1, -1 do
 					local isl = Cache.islands[i]
 					if isl and isl:IsA("BasePart") then
-						PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100))
+						getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100))
 						break
 					end
 				end
@@ -605,7 +505,7 @@ LocalPlayer.CharacterAdded:Connect(function()
 end)
 
 -- ===== UI =====
-Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 450 })
+Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 470 })
 Window:SetStatus("Idle", false)
 Window.ScreenGui.Destroying:Connect(cleanup)
 
@@ -623,6 +523,7 @@ end })
 raidSec:CreateToggle({ Name="Auto Awakening Fruit", Default=false, Callback=function(v) State.AutoAwakening=v end })
 raidSec:CreateToggle({ Name="Auto Unstore Fruit <= 1M", Default=false, Callback=function(v) State.AutoUnstore=v end })
 raidSec:CreateToggle({ Name="Destroy Lava", Default=false, Callback=function(v) State.DestroyLava=v end })
+raidSec:CreateToggle({ Name="Orbit quanh quái", Default=true, Callback=function(v) State.OrbitOn=v end })
 
 local combatSec = RaidTab:CreateSection("Weapon & Combat")
 local weaponDropdown = combatSec:CreateDropdown({
@@ -641,7 +542,7 @@ manualSec:CreateButton({ Name="Force Start Raid", Callback=function()
 	local s = findRaidSummon(); if not s then return end
 	local bp = getSummonButtonPart(s)
 	local cf = getCFrameOf(bp or s)
-	if cf then PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
+	if cf then getgenv().PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
 	local cd = getSummonClickDetector(s)
 	if cd then fireclickdetector(cd) end
 end })
@@ -654,7 +555,7 @@ for i = 1, 5 do
 	manualSec:CreateButton({ Name="Teleport Island "..i, Callback=function()
 		refreshIslands()
 		local isl = Cache.islands[i]
-		if isl then PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100)) end
+		if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100)) end
 	end })
 end
 
@@ -666,6 +567,6 @@ cfgSec:CreateButton({ Name="Force Stop (Reset Character)", Callback=function()
 	cleanup()
 	print("[Raid] Forced stop.")
 end })
-cfgSec:CreateLabel({ Text = "v13: 1 Heartbeat duy nhất. KillAura check ngay trong vòng, tự bật khi sang Island 5. Destroy Lava dùng scan nông + poll 3s. doM1 gọi trực tiếp không lồng task.wait. Cache island/summon/npc." })
+cfgSec:CreateLabel({ Text = "v14: Orbit quanh quái (bay vòng, giữ Y), không dính cứng vào đầu quái. KillAura chỉ Island 5. PlayMove + OrbitEnemy gọi từ 02_Tween.lua (URL)." })
 
-print("[Haikyuu-raid] v13 loaded | PlaceId: "..tostring(game.PlaceId))
+print("[Haikyuu-raid] v14 loaded | PlaceId: "..tostring(game.PlaceId))
