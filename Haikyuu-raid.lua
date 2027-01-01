@@ -547,73 +547,141 @@ LocalPlayer.CharacterAdded:Connect(function()
 end)
 
 -- ===== UI =====
-Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 470 })
+Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 660, Height = 440 })
 Window:SetStatus("Idle", false)
 Window.ScreenGui.Destroying:Connect(cleanup)
 
-local RaidTab   = Window:CreateTab("Raid")
+-- Tab Raid chính (UI tự vẽ 2 cột: Fragments + Modes bên trái, Fruits > 1M bên phải)
+local RaidTab = Window:CreateTab("Raid")
+
+-- Gắn các mode vào cột trái
+Window.AddModeToggle("Auto Raid", false, function(v)
+	State.AutoRaid = v
+	if not v then cleanup() end
+end)
+Window.AddModeToggle("Auto Buy Chip", false, function(v)
+	State.AutoBuyChip = v
+end)
+Window.AddModeToggle("Auto Start Raid", false, function(v)
+	State.AutoStartRaid = v
+end)
+Window.AddModeToggle("Destroy Lava", true, function(v)
+	State.DestroyLava = v
+end)
+Window.AddModeToggle("Orbit quanh quái", true, function(v)
+	State.OrbitOn = v
+end)
+Window.AddModeToggle("Auto Awakening", false, function(v)
+	State.AutoAwakening = v
+end)
+Window.AddModeToggle("Auto Unstore <=1M", false, function(v)
+	State.AutoUnstore = v
+end)
+
+-- Các toggle cũ gán thành object có hàm :Set để nút Force Stop vẫn tắt được
+toggleAutoRaid  = { Set = function(self, v) State.AutoRaid = v; if not v then cleanup() end end }
+toggleAutoBuy   = { Set = function(self, v) State.AutoBuyChip = v end }
+toggleAutoStart = { Set = function(self, v) State.AutoStartRaid = v end }
+
+-- Tab Settings (chứa Weapon / Manual & Debug / Tween & Safety)
 local ConfigTab = Window:CreateTab("Settings")
 
-local raidSec = RaidTab:CreateSection("Auto Raid")
-raidSec:CreateDropdown({ Name="Chip", Options={"Flame","Ice","Quake","Light","Dark","Magma","Bird"}, Default=State.SelectChip, Callback=function(v) State.SelectChip=v end })
-toggleAutoBuy = raidSec:CreateToggle({ Name="Auto Buy Chip", Default=false, Callback=function(v) State.AutoBuyChip=v end })
-toggleAutoStart = raidSec:CreateToggle({ Name="Auto Start Raid", Default=false, Callback=function(v) State.AutoStartRaid=v end })
-toggleAutoRaid = raidSec:CreateToggle({ Name="Auto Raid (Island 1 -> 5)", Default=false, Callback=function(v)
-	State.AutoRaid=v
-	if not v then cleanup() end
-end })
-raidSec:CreateToggle({ Name="Auto Awakening Fruit", Default=false, Callback=function(v) State.AutoAwakening=v end })
-raidSec:CreateToggle({ Name="Auto Unstore Fruit <= 1M", Default=false, Callback=function(v) State.AutoUnstore=v end })
-toggleLava = raidSec:CreateToggle({ Name="Destroy Lava", Default=true, Callback=function(v) State.DestroyLava=v end })
-raidSec:CreateToggle({ Name="Orbit quanh quái", Default=true, Callback=function(v) State.OrbitOn=v end })
+-- ===== WEAPON & COMBAT =====
+local combatSec = ConfigTab:CreateSection("Weapon & Combat")
 
-local combatSec = RaidTab:CreateSection("Weapon & Combat")
 local weaponDropdown = combatSec:CreateDropdown({
-	Name="Weapon", Options={"Auto: Melee","Auto: Sword","Auto: Gun","Auto: Blox Fruit"},
-	Default=State.SelectWeapon, Callback=function(v) State.SelectWeapon=v end,
-	OnOpen=function() return getBackpackTools(), State.SelectWeapon end,
+	Name = "Weapon",
+	Options = { "Auto: Melee", "Auto: Sword", "Auto: Gun", "Auto: Blox Fruit" },
+	Default = State.SelectWeapon,
+	Callback = function(v) State.SelectWeapon = v end,
+	OnOpen = function() return getBackpackTools(), State.SelectWeapon end,
 })
-combatSec:CreateButton({ Name="Refresh Backpack Weapons", Callback=function() weaponDropdown:Refresh(getBackpackTools(), State.SelectWeapon) end })
-combatSec:CreateToggle({ Name="Auto Haki (Buso)", Default=true, Callback=function(v)
-	State.AutoHaki=v
-	if getgenv().setAutoHaki then getgenv().setAutoHaki(v) end
-end })
 
-local manualSec = RaidTab:CreateSection("Manual & Debug")
-manualSec:CreateButton({ Name="Force Start Raid", Callback=function()
-	local s = findRaidSummon(); if not s then return end
-	local bp = getSummonButtonPart(s)
-	local cf = getCFrameOf(bp or s)
-	if cf then getgenv().PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
-	local cd = getSummonClickDetector(s)
-	if cd then fireclickdetector(cd) end
-end })
-manualSec:CreateButton({ Name="Test Find NPC", Callback=function()
-	local npc = findRaidNpc()
-	print("[Raid] NPC:", npc and npc:GetFullName() or "nil")
-	if npc then local cf = getCFrameOf(npc); print("[Raid] pos:", cf and tostring(cf.Position) or "nil") end
-end })
-manualSec:CreateButton({ Name="Destroy Lava Now", Callback=function()
-	Cache.lastLavaScan = 0
-	destroyLavaPass()
-	print("[Raid] Lava destroyed")
-end })
+combatSec:CreateButton({
+	Name = "Refresh Backpack Weapons",
+	Callback = function()
+		weaponDropdown:Refresh(getBackpackTools(), State.SelectWeapon)
+	end,
+})
+
+combatSec:CreateToggle({
+	Name = "Auto Haki (Buso)",
+	Default = true,
+	Callback = function(v)
+		State.AutoHaki = v
+		if getgenv().setAutoHaki then getgenv().setAutoHaki(v) end
+	end,
+})
+
+-- ===== MANUAL & DEBUG =====
+local manualSec = ConfigTab:CreateSection("Manual & Debug")
+
+manualSec:CreateButton({
+	Name = "Force Start Raid",
+	Callback = function()
+		local s = findRaidSummon()
+		if not s then return end
+		local bp = getSummonButtonPart(s)
+		local cf = getCFrameOf(bp or s)
+		if cf then
+			getgenv().PlayMove(cf * CFrame.new(0, 3, 0))
+			task.wait(0.3)
+		end
+		local cd = getSummonClickDetector(s)
+		if cd then fireclickdetector(cd) end
+	end,
+})
+
+manualSec:CreateButton({
+	Name = "Test Find NPC",
+	Callback = function()
+		local npc = findRaidNpc()
+		print("[Raid] NPC:", npc and npc:GetFullName() or "nil")
+		if npc then
+			local cf = getCFrameOf(npc)
+			print("[Raid] pos:", cf and tostring(cf.Position) or "nil")
+		end
+	end,
+})
+
+manualSec:CreateButton({
+	Name = "Destroy Lava Now",
+	Callback = function()
+		Cache.lastLavaScan = 0
+		destroyLavaPass()
+		print("[Raid] Lava destroyed")
+	end,
+})
+
 for i = 1, 5 do
-	manualSec:CreateButton({ Name="Teleport Island "..i, Callback=function()
-		refreshIslands()
-		local isl = Cache.islands[i]
-		if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed) end
-	end })
+	manualSec:CreateButton({
+		Name = "Teleport Island " .. i,
+		Callback = function()
+			refreshIslands()
+			local isl = Cache.islands[i]
+			if isl then
+				getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed)
+			end
+		end,
+	})
 end
 
+-- ===== TWEEN & SAFETY =====
 local cfgSec = ConfigTab:CreateSection("Tween & Safety")
-cfgSec:CreateButton({ Name="Force Stop (Reset Character)", Callback=function()
-	if toggleAutoBuy then toggleAutoBuy:Set(false) end
-	if toggleAutoStart then toggleAutoStart:Set(false) end
-	if toggleAutoRaid then toggleAutoRaid:Set(false) end
-	cleanup()
-	print("[Raid] Forced stop.")
-end })
-cfgSec:CreateLabel({ Text = "v18: Bay đảo speed 600 (nhanh), bay gần quái speed 180/Orbit (không giật). KillAura range 2000. Destroy Lava bật mặc định, quét toàn Workspace mỗi 5s (xoá Lava + InteriorLava + part đỏ-cam)." })
 
-print("[Haikyuu-raid] v18 loaded | PlaceId: "..tostring(game.PlaceId))
+cfgSec:CreateButton({
+	Name = "Force Stop (Reset Character)",
+	Callback = function()
+		if toggleAutoBuy then toggleAutoBuy:Set(false) end
+		if toggleAutoStart then toggleAutoStart:Set(false) end
+		if toggleAutoRaid then toggleAutoRaid:Set(false) end
+		cleanup()
+		print("[Raid] Forced stop.")
+	end,
+})
+
+cfgSec:CreateLabel({
+	Text = "v18: Bay đảo speed 600 (nhanh), bay gần quái speed 180/Orbit (không giật). KillAura range 2000. Destroy Lava bật mặc định, quét toàn Workspace mỗi 5s (xoá Lava + InteriorLava + part đỏ-cam).",
+})
+
+print("[Haikyuu-raid] v18 loaded | PlaceId: " .. tostring(game.PlaceId))
