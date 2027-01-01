@@ -1,19 +1,17 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v9)
-    - Gọi raw:
-        * Raid-UI.lua        -> UI galaxy
-        * 02_Tween.lua       -> getgenv().PlayMove (Heartbeat + Lerp)
-        * 01_FastAttacks.lua -> getgenv().doM1, equipWeapon, autoHaki, setAutoHaki
-    - Auto Buy Chip / Auto Start Raid / Auto Raid / Awakening / Unstore <= 1M
-    - Không còn TweenService, adzPart, hook namecall, boost hitbox, gun cooldown
+    Haikyuu-raid.lua — Raid ONLY (v10)
+    - Sửa triệt để giật/rơi: PlatformStand + Velocity=0 + ép HRP mỗi Heartbeat
+    - FollowHeight = 45 khi bám quái, bay đảo offset Y = 120
+    - Gọi 01_FastAttacks.lua: getgenv().doM1 / equipWeapon / autoHaki / setAutoHaki
+    - Tích hợp PlayMove nội bộ (không cần load 02_Tween.lua nữa)
+    - Auto Buy Chip (dialog NPC) / Auto Start Raid / Auto Raid / Awakening / Unstore
 ========================================================
 ]]
 
 -- ===== RAW URLS =====
-local UI_URL    = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
-local TWEEN_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
-local FA_URL    = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
+local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
+local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
 
 -- ===== LOAD UI =====
 local UI = getgenv().HaikyuuRaidUI
@@ -25,16 +23,7 @@ if not UI then
 	end
 end
 
--- ===== LOAD TWEEN (getgenv().PlayMove) =====
-if not getgenv().PlayMove then
-	local ok, err = pcall(function() loadstring(game:HttpGet(TWEEN_URL))() end)
-	if not ok or not getgenv().PlayMove then
-		warn("[Haikyuu-raid] Không load được 02_Tween: " .. tostring(err))
-		return
-	end
-end
-
--- ===== LOAD FAST ATTACKS (getgenv().doM1, equipWeapon, autoHaki, setAutoHaki) =====
+-- ===== LOAD FAST ATTACKS =====
 if not getgenv().doM1 then
 	local ok, err = pcall(function() loadstring(game:HttpGet(FA_URL))() end)
 	if not ok or not getgenv().doM1 then
@@ -49,6 +38,7 @@ if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 local Players             = game:GetService("Players")
 local ReplicatedStorage   = game:GetService("ReplicatedStorage")
 local Workspace           = game:GetService("Workspace")
+local RunService          = game:GetService("RunService")
 local VirtualUser         = game:GetService("VirtualUser")
 local LocalPlayer         = Players.LocalPlayer
 
@@ -69,12 +59,135 @@ local State = {
 	SelectChip     = "Flame",
 	SelectWeapon   = "Auto: Melee",
 	RaidMobRadius  = 350,
-	FollowHeight   = 20,
+	FollowHeight   = 45,     -- bám quái trên cao 45 studs
+	IslandHeight   = 120,    -- bay qua đảo cao 120 studs
 	AttackRange    = 80,
+	TweenSpeed     = 350,
 }
 
 local Window
 local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
+
+-- ===== TWEEN ENGINE NỘI BỘ (có PlatformStand + Velocity=0) =====
+local Tween = {
+	Target   = nil,
+	Root     = nil,
+	Alive    = false,
+	LastStep = 0,
+	Pause    = function(self) self.Alive = false end,
+	Cancel   = function(self) self.Alive = false end,
+}
+
+local savedPlatform = false
+
+local function setPlatform(v)
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	if hum.PlatformStand ~= v then
+		hum.PlatformStand = v
+		savedPlatform = v
+	end
+end
+
+local function zeroVelocity(hrp)
+	if not hrp then return end
+	hrp.Velocity = Vector3.zero
+	hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
+local function startLoop(tbl, hrp)
+	task.spawn(function()
+		pcall(function()
+			local char = hrp.Parent
+			local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+			while tbl.Alive do
+				local dt = RunService.Heartbeat:Wait()
+				tbl.LastStep = os.clock()
+				if not hrp.Parent or hrp.Parent ~= char
+					or not humanoid or humanoid.Health <= 0
+					or hrp.Anchored then
+					break
+				end
+				zeroVelocity(hrp)
+				local dist = (tbl.Target.Position - hrp.Position).Magnitude
+				local step = State.TweenSpeed * dt
+				if dist <= step then
+					hrp.CFrame = tbl.Target
+					break
+				end
+				hrp.CFrame = hrp.CFrame:Lerp(tbl.Target, step / dist)
+			end
+		end)
+		tbl.Alive = false
+		if Tween == tbl then Tween.Alive = false end
+	end)
+end
+
+local function PlayMove(cf)
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+
+	setPlatform(true)
+
+	if Tween.Alive then
+		if Tween.Root ~= hrp then
+			Tween.Alive = false
+		elseif os.clock() - Tween.LastStep < 0.5 then
+			Tween.Target = cf
+			return Tween
+		else
+			Tween.Alive = false
+		end
+	end
+
+	Tween.Target = cf
+	Tween.Root = hrp
+	Tween.Alive = true
+	Tween.LastStep = os.clock()
+	startLoop(Tween, hrp)
+	return Tween
+end
+
+-- ===== FOLLOW ENEMY (giữ vị trí tuyệt đối trên đầu quái) =====
+local FollowingEnemy = nil
+local FollowHeight = State.FollowHeight
+
+local function setFollowEnemy(enemy)
+	FollowingEnemy = enemy
+	if enemy and hasParts(enemy) then
+		setPlatform(true)
+		local char = LocalPlayer.Character
+		if char then
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				hrp.CFrame = enemy.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
+				zeroVelocity(hrp)
+			end
+		end
+	end
+end
+
+local function stopFollow()
+	FollowingEnemy = nil
+	setPlatform(false)
+end
+
+-- Vòng Heartbeat giữ nhân vật trên đầu quái mỗi frame
+RunService.Heartbeat:Connect(function()
+	if not FollowingEnemy or not hasParts(FollowingEnemy) then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum and not hum.PlatformStand then hum.PlatformStand = true end
+	hrp.CFrame = FollowingEnemy.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
+	zeroVelocity(hrp)
+end)
 
 -- ===== WEAPON LIST (cho dropdown UI) =====
 local function getBackpackTools()
@@ -304,7 +417,7 @@ local function buyChipFlow()
 	if npc then
 		local cf = getCFrameOf(npc)
 		if cf then
-			getgenv().PlayMove(cf * CFrame.new(0, 3, 3))
+			PlayMove(cf * CFrame.new(0, 3, 3))
 			task.wait(0.3)
 		end
 	end
@@ -317,7 +430,7 @@ local function startRaidFlow()
 	local bp = getSummonButtonPart(summon)
 	local cf = getCFrameOf(bp or summon)
 	if cf then
-		getgenv().PlayMove(cf * CFrame.new(0, 3, 0))
+		PlayMove(cf * CFrame.new(0, 3, 0))
 		task.wait(0.3)
 	end
 	local cd = getSummonClickDetector(summon)
@@ -349,37 +462,16 @@ local function isFruitUnder1M(item)
 	return false
 end
 
-while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
-    task.wait(0.10)
-    if hasParts(mob) then
-        local targetCF = mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0)
-        getgenv().PlayMove(targetCF)
-        -- Ép thêm 1 lần cho chắc (đề phòng PlayMove bị hoãn 0.5s)
-        local char = LocalPlayer.Character
-        if char then
-            local hrp = char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                hrp.CFrame = targetCF
-                hrp.Velocity = Vector3.zero
-                hrp.AssemblyLinearVelocity = Vector3.zero
-            end
-        end
-    end
-    getgenv().doM1(State.AttackRange)
-end
-
 -- ===== CLEANUP =====
 local function cleanup()
 	pcall(function()
-		local tw = getgenv().Tween
-		if tw then tw.Alive = false end
+		FollowingEnemy = nil
+		if Tween then Tween.Alive = false end
+		setPlatform(false)
 		local char = LocalPlayer.Character
 		if char then
 			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				hrp.Velocity = Vector3.zero
-				hrp.AssemblyLinearVelocity = Vector3.zero
-			end
+			if hrp then zeroVelocity(hrp) end
 		end
 	end)
 end
@@ -430,13 +522,22 @@ task.spawn(function()
 					if mob then
 						getgenv().equipWeapon(State.SelectWeapon)
 						getgenv().autoHaki()
+						setFollowEnemy(mob)
 						while State.AutoRaid and isRaidRunning() and hasParts(mob) and mob.Humanoid.Health > 0 do
 							task.wait(0.10)
-							if hasParts(mob) then
-								getgenv().PlayMove(mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0))
+							if not hasParts(mob) then break end
+							-- Đảm bảo vẫn ép vị trí nếu Heartbeat chưa kịp
+							local char = LocalPlayer.Character
+							if char then
+								local hrp = char:FindFirstChild("HumanoidRootPart")
+								if hrp then
+									hrp.CFrame = mob.HumanoidRootPart.CFrame * CFrame.new(0, FollowHeight, 0)
+									zeroVelocity(hrp)
+								end
 							end
 							getgenv().doM1(State.AttackRange)
 						end
+						stopFollow()
 					else
 						local locs = Workspace:FindFirstChild("_WorldOrigin")
 							and Workspace._WorldOrigin:FindFirstChild("Locations")
@@ -445,7 +546,7 @@ task.spawn(function()
 							for i = 5, 1, -1 do
 								local isl = locs:FindFirstChild("Island " .. i)
 								if isl then
-									getgenv().PlayMove(isl.CFrame * CFrame.new(0, 70, 100))
+									PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100))
 									moved = true
 									break
 								end
@@ -454,10 +555,12 @@ task.spawn(function()
 						if not moved then task.wait(0.5) end
 					end
 				else
+					stopFollow()
 					if Window then Window:SetStatus("Auto Raid", true) end
 					task.wait(0.5)
 				end
 			else
+				stopFollow()
 				if Window then Window:SetStatus("Idle", false) end
 				task.wait(0.3)
 			end
@@ -572,10 +675,7 @@ manualSec:CreateButton({
 		if not summon then return end
 		local bp = getSummonButtonPart(summon)
 		local cf = getCFrameOf(bp or summon)
-		if cf then
-			getgenv().PlayMove(cf * CFrame.new(0, 3, 0))
-			task.wait(0.3)
-		end
+		if cf then PlayMove(cf * CFrame.new(0, 3, 0)); task.wait(0.3) end
 		local cd = getSummonClickDetector(summon)
 		if cd then fireclickdetector(cd) end
 	end,
@@ -597,7 +697,7 @@ for i = 1, 5 do
 		Callback = function()
 			local locs = Workspace:FindFirstChild("_WorldOrigin") and Workspace._WorldOrigin:FindFirstChild("Locations")
 			local isl = locs and locs:FindFirstChild("Island " .. i)
-			if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, 70, 100)) end
+			if isl then PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100)) end
 		end,
 	})
 end
@@ -614,7 +714,7 @@ cfgSec:CreateButton({
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "Dùng PlayMove (02_Tween.lua) + doM1/equipWeapon/autoHaki (01_FastAttacks.lua). Auto Raid bám đầu quái +20 studs, đánh bằng M1 chuẩn (RegisterAttack + RegisterHit + ẩn anim bằng Weight=0).",
+	Text = "PlayMove tích hợp: PlatformStand + Velocity=0 mỗi frame để không bị rơi/giật. Bám quái +45 studs, bay đảo +120 studs. Combat dùng doM1 từ 01_FastAttacks.lua.",
 })
 
-print("[Haikyuu-raid] v9 loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v10 loaded | PlaceId: " .. tostring(game.PlaceId))
