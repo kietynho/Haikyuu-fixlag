@@ -1,13 +1,12 @@
 --[[
-========================================================
-    Haikyuu-raid.lua — Raid ONLY (v18)
-    Sửa:
-      - PlayMove speed 600 khi bay qua đảo (nhanh)
-      - Bay sang đảo ngay khi không có mob (không chờ 1s)
-      - KillAura range 2000, quét thẳng Workspace.Enemies (không phụ thuộc vị trí char)
-      - Destroy Lava: bật sẵn khi load, quét toàn Workspace mỗi 5s, xoá cả Lava/InteriorLava/part đỏ cam
-========================================================
-]]
+    Haikyuu-raid.lua — v19
+    - UI macOS style (header 3 chấm, tab ngang, 2 cột)
+    - Cột trái: Fragments live + Liquid Glass toggles
+    - Cột phải: danh sách Fruits > 1M (auto refresh 5s)
+    - Auto Raid / Auto Buy Chip / Auto Start Raid / Awakening / Unstore <=1M
+    - KillAura Island 5 range 2000, Orbit mượt, PlayMove 600, Destroy Lava bật mặc định
+    - Load UI + Tween + FastAttack từ raw GitHub
+--]]
 
 local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
 local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
@@ -16,15 +15,15 @@ local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/h
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
 	local ok, res = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
-	if ok and res then UI = res else warn("[Raid] UI fail: "..tostring(res)); return end
+	if ok and res then UI = res else warn("[Raid] UI fail: " .. tostring(res)); return end
 end
 if not getgenv().PlayMove then
 	local ok, err = pcall(function() loadstring(game:HttpGet(TW_URL))() end)
-	if not ok or not getgenv().PlayMove then warn("[Raid] Tween fail: "..tostring(err)); return end
+	if not ok or not getgenv().PlayMove then warn("[Raid] Tween fail: " .. tostring(err)); return end
 end
 if not getgenv().doM1 then
 	local ok, err = pcall(function() loadstring(game:HttpGet(FA_URL))() end)
-	if not ok or not getgenv().doM1 then warn("[Raid] FA fail: "..tostring(err)); return end
+	if not ok or not getgenv().doM1 then warn("[Raid] FA fail: " .. tostring(err)); return end
 end
 if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 
@@ -40,18 +39,15 @@ local function hasParts(m) return m and m:FindFirstChild("HumanoidRootPart") and
 
 local State = {
 	AutoRaid=false, AutoBuyChip=false, AutoStartRaid=false, AutoAwakening=false,
-	AutoUnstore=false, AutoHaki=true,
-	DestroyLava=true,   -- BẬT SẴN KHI LOAD
+	AutoUnstore=false, AutoHaki=true, DestroyLava=true,
 	SelectChip="Flame", SelectWeapon="Auto: Melee",
 	RaidMobRadius=350, FollowHeight=45, OrbitRadius=20,
 	IslandHeight=120, AttackRange=80, IslandIndex=1, KillAura=false,
-	OrbitOn=true, KillAuraRange=2000,
-	IslandTweenSpeed=600,   -- bay qua đảo nhanh
+	OrbitOn=true, KillAuraRange=2000, IslandTweenSpeed=600,
 }
 local Window
-local toggleAutoBuy, toggleAutoStart, toggleAutoRaid, toggleLava
+local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 
--- ===== CACHE =====
 local Cache = {
 	islands = {}, islandsRefreshed = 0,
 	summon = nil, npc = nil, enemies = nil,
@@ -67,7 +63,7 @@ local function refreshIslands()
 	local wo = Workspace:FindFirstChild("_WorldOrigin")
 	local locs = wo and wo:FindFirstChild("Locations")
 	if locs then
-		for i = 1, 5 do Cache.islands[i] = locs:FindFirstChild("Island "..i) end
+		for i = 1, 5 do Cache.islands[i] = locs:FindFirstChild("Island " .. i) end
 	end
 	if not Cache.enemies then Cache.enemies = Workspace:FindFirstChild("Enemies") end
 end
@@ -79,8 +75,8 @@ local function getBackpackTools()
 		if not container then return end
 		for _, c in ipairs(container:GetChildren()) do
 			if c:IsA("Tool") then
-				local tip = (c.ToolTip ~= "") and (" ["..c.ToolTip.."]") or ""
-				local label = c.Name..tip
+				local tip = (c.ToolTip ~= "") and (" [" .. c.ToolTip .. "]") or ""
+				local label = c.Name .. tip
 				if not seen[label] then seen[label] = true; list[#list+1] = label end
 			end
 		end
@@ -175,7 +171,6 @@ local function detectIsland()
 	return Cache.island
 end
 
--- KILL AURA (range 2000, không phụ thuộc vị trí char)
 local function killAuraTick()
 	if not State.KillAura then return end
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
@@ -184,12 +179,10 @@ local function killAuraTick()
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hp = hrp and hrp.Position or Vector3.zero
 	local range2 = State.KillAuraRange * State.KillAuraRange
-
 	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
 			local ehrp = e.HumanoidRootPart
 			local ep = ehrp.Position
-			-- nếu không có hrp (nhân vật chết) thì vẫn đánh
 			local inRange = true
 			if hrp then
 				local dx, dy, dz = ep.X-hp.X, ep.Y-hp.Y, ep.Z-hp.Z
@@ -212,12 +205,10 @@ local function killAuraTick()
 	end
 end
 
--- DESTROY LAVA (quét rộng, xoá cả Lava / InteriorLava / part đỏ-cam)
 local function destroyLavaPass()
 	local now = os.clock()
 	if now - Cache.lastLavaScan < 5 then return end
 	Cache.lastLavaScan = now
-
 	local toDestroy = {}
 	local function scanRoot(root)
 		for _, d in ipairs(root:GetDescendants()) do
@@ -233,7 +224,6 @@ local function destroyLavaPass()
 	end
 	scanRoot(Workspace)
 	scanRoot(ReplicatedStorage)
-
 	for i = 1, #toDestroy do
 		local p = toDestroy[i]
 		pcall(function()
@@ -244,7 +234,6 @@ local function destroyLavaPass()
 	end
 end
 
--- SUMMON / NPC
 local function findRaidSummon()
 	if Cache.summon and Cache.summon.Parent then return Cache.summon end
 	local map = Workspace:FindFirstChild("Map")
@@ -404,7 +393,6 @@ local function cleanup()
 end
 _G.HaikyuuRaidCleanup = cleanup
 
--- ===== LOOPS =====
 task.spawn(function()
 	while task.wait(1) do
 		pcall(function()
@@ -445,7 +433,6 @@ task.spawn(function()
 	end
 end)
 
--- KillAura + detect Island 5
 task.spawn(function()
 	while task.wait(0.2) do
 		pcall(function()
@@ -460,14 +447,12 @@ task.spawn(function()
 	end
 end)
 
--- Destroy Lava (bật sẵn khi load; loop 1s, bên trong tự cache 5s)
 task.spawn(function()
 	while task.wait(1) do
 		if State.DestroyLava then pcall(destroyLavaPass) end
 	end
 end)
 
--- doM1 loop (chỉ đảo != 5)
 task.spawn(function()
 	while task.wait(0.10) do
 		pcall(function()
@@ -482,7 +467,6 @@ task.spawn(function()
 	end
 end)
 
--- AUTO RAID LOOP 0.25s
 task.spawn(function()
 	while task.wait(0.25) do
 		pcall(function()
@@ -521,7 +505,6 @@ task.spawn(function()
 					Cache.lastOrbitEnemy = nil
 				end
 			else
-				-- Không có mob -> bay sang đảo NGAY (không chờ)
 				Cache.lastOrbitEnemy = nil
 				refreshIslands()
 				for i = 5, 1, -1 do
@@ -551,42 +534,25 @@ Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 660, Height = 440 })
 Window:SetStatus("Idle", false)
 Window.ScreenGui.Destroying:Connect(cleanup)
 
--- Tab Raid chính (UI tự vẽ 2 cột: Fragments + Modes bên trái, Fruits > 1M bên phải)
 local RaidTab = Window:CreateTab("Raid")
 
--- Gắn các mode vào cột trái
 Window.AddModeToggle("Auto Raid", false, function(v)
 	State.AutoRaid = v
 	if not v then cleanup() end
 end)
-Window.AddModeToggle("Auto Buy Chip", false, function(v)
-	State.AutoBuyChip = v
-end)
-Window.AddModeToggle("Auto Start Raid", false, function(v)
-	State.AutoStartRaid = v
-end)
-Window.AddModeToggle("Destroy Lava", true, function(v)
-	State.DestroyLava = v
-end)
-Window.AddModeToggle("Orbit quanh quái", true, function(v)
-	State.OrbitOn = v
-end)
-Window.AddModeToggle("Auto Awakening", false, function(v)
-	State.AutoAwakening = v
-end)
-Window.AddModeToggle("Auto Unstore <=1M", false, function(v)
-	State.AutoUnstore = v
-end)
+Window.AddModeToggle("Auto Buy Chip", false, function(v) State.AutoBuyChip = v end)
+Window.AddModeToggle("Auto Start Raid", false, function(v) State.AutoStartRaid = v end)
+Window.AddModeToggle("Destroy Lava", true, function(v) State.DestroyLava = v end)
+Window.AddModeToggle("Orbit quanh quái", true, function(v) State.OrbitOn = v end)
+Window.AddModeToggle("Auto Awakening", false, function(v) State.AutoAwakening = v end)
+Window.AddModeToggle("Auto Unstore <=1M", false, function(v) State.AutoUnstore = v end)
 
--- Các toggle cũ gán thành object có hàm :Set để nút Force Stop vẫn tắt được
 toggleAutoRaid  = { Set = function(self, v) State.AutoRaid = v; if not v then cleanup() end end }
 toggleAutoBuy   = { Set = function(self, v) State.AutoBuyChip = v end }
 toggleAutoStart = { Set = function(self, v) State.AutoStartRaid = v end }
 
--- Tab Settings (chứa Weapon / Manual & Debug / Tween & Safety)
 local ConfigTab = Window:CreateTab("Settings")
 
--- ===== WEAPON & COMBAT =====
 local combatSec = ConfigTab:CreateSection("Weapon & Combat")
 
 local weaponDropdown = combatSec:CreateDropdown({
@@ -599,9 +565,7 @@ local weaponDropdown = combatSec:CreateDropdown({
 
 combatSec:CreateButton({
 	Name = "Refresh Backpack Weapons",
-	Callback = function()
-		weaponDropdown:Refresh(getBackpackTools(), State.SelectWeapon)
-	end,
+	Callback = function() weaponDropdown:Refresh(getBackpackTools(), State.SelectWeapon) end,
 })
 
 combatSec:CreateToggle({
@@ -613,7 +577,6 @@ combatSec:CreateToggle({
 	end,
 })
 
--- ===== MANUAL & DEBUG =====
 local manualSec = ConfigTab:CreateSection("Manual & Debug")
 
 manualSec:CreateButton({
@@ -623,10 +586,7 @@ manualSec:CreateButton({
 		if not s then return end
 		local bp = getSummonButtonPart(s)
 		local cf = getCFrameOf(bp or s)
-		if cf then
-			getgenv().PlayMove(cf * CFrame.new(0, 3, 0))
-			task.wait(0.3)
-		end
+		if cf then getgenv().PlayMove(cf * CFrame.new(0,3,0)); task.wait(0.3) end
 		local cd = getSummonClickDetector(s)
 		if cd then fireclickdetector(cd) end
 	end,
@@ -637,10 +597,7 @@ manualSec:CreateButton({
 	Callback = function()
 		local npc = findRaidNpc()
 		print("[Raid] NPC:", npc and npc:GetFullName() or "nil")
-		if npc then
-			local cf = getCFrameOf(npc)
-			print("[Raid] pos:", cf and tostring(cf.Position) or "nil")
-		end
+		if npc then local cf = getCFrameOf(npc); print("[Raid] pos:", cf and tostring(cf.Position) or "nil") end
 	end,
 })
 
@@ -659,14 +616,11 @@ for i = 1, 5 do
 		Callback = function()
 			refreshIslands()
 			local isl = Cache.islands[i]
-			if isl then
-				getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed)
-			end
+			if isl then getgenv().PlayMove(isl.CFrame * CFrame.new(0, State.IslandHeight, 100), State.IslandTweenSpeed) end
 		end,
 	})
 end
 
--- ===== TWEEN & SAFETY =====
 local cfgSec = ConfigTab:CreateSection("Tween & Safety")
 
 cfgSec:CreateButton({
@@ -681,7 +635,7 @@ cfgSec:CreateButton({
 })
 
 cfgSec:CreateLabel({
-	Text = "v18: Bay đảo speed 600 (nhanh), bay gần quái speed 180/Orbit (không giật). KillAura range 2000. Destroy Lava bật mặc định, quét toàn Workspace mỗi 5s (xoá Lava + InteriorLava + part đỏ-cam).",
+	Text = "v19: UI macOS + Fragment live + Fruits > 1M + Liquid Glass toggle. Bay đảo speed 600, Orbit 20 studs, KillAura range 2000 ở Island 5, Destroy Lava bật mặc định.",
 })
 
-print("[Haikyuu-raid] v18 loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v19 loaded | PlaceId: " .. tostring(game.PlaceId))
