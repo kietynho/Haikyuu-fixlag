@@ -1,44 +1,36 @@
 --[[
 ========================================================
-    Haikyuu-raid.lua — Raid ONLY (v14)
-    - Gọi 3 raw:
-        Raid-UI.lua        -> UI galaxy
-        02_Tween.lua       -> PlayMove + OrbitEnemy
-        01_FastAttacks.lua -> doM1 / equipWeapon / autoHaki / setAutoHaki
-    - Bám quái: dùng OrbitEnemy (spin quanh quái, giữ Y ban đầu)
-    - KillAura: chỉ Island 5
-    - Destroy Lava: poll 3s, scan nông
-    - Cache island/summon/npc/enemies
+    Haikyuu-raid.lua — Raid ONLY (v17)
+    - Load UI + Tween + FastAttack từ raw GitHub
+    - Fix bug Island 5 không killaura:
+        * detectIsland() KHÔNG cache
+        * KillAura check mọi vòng (0.2s)
+        * Island 5: bỏ Orbit + doM1, chỉ KillAura
+    - KillAura range 800 studs
+    - 1 Heartbeat duy nhất từ 02_Tween.lua
+    - Orbit mượt (Lerp), SPEED 300
 ========================================================
 ]]
 
--- ===== RAW URLS =====
 local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
 local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
 local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
 
--- ===== LOAD UI =====
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
 	local ok, res = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
 	if ok and res then UI = res else warn("[Raid] UI fail: "..tostring(res)); return end
 end
-
--- ===== LOAD TWEEN =====
 if not getgenv().PlayMove then
 	local ok, err = pcall(function() loadstring(game:HttpGet(TW_URL))() end)
 	if not ok or not getgenv().PlayMove then warn("[Raid] Tween fail: "..tostring(err)); return end
 end
-
--- ===== LOAD FAST ATTACKS =====
 if not getgenv().doM1 then
 	local ok, err = pcall(function() loadstring(game:HttpGet(FA_URL))() end)
 	if not ok or not getgenv().doM1 then warn("[Raid] FA fail: "..tostring(err)); return end
 end
-
 if _G.HaikyuuRaidCleanup then pcall(_G.HaikyuuRaidCleanup) end
 
--- ===== SERVICES =====
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace         = game:GetService("Workspace")
@@ -49,14 +41,13 @@ local CommF = ReplicatedStorage:WaitForChild("Remotes", 9e9):WaitForChild("CommF
 local function invoke(...) return CommF:InvokeServer(...) end
 local function hasParts(m) return m and m:FindFirstChild("HumanoidRootPart") and m:FindFirstChild("Humanoid") end
 
--- ===== STATE =====
 local State = {
 	AutoRaid=false, AutoBuyChip=false, AutoStartRaid=false, AutoAwakening=false,
 	AutoUnstore=false, AutoHaki=true, DestroyLava=false,
 	SelectChip="Flame", SelectWeapon="Auto: Melee",
 	RaidMobRadius=350, FollowHeight=45, OrbitRadius=20,
 	IslandHeight=120, AttackRange=80, IslandIndex=1, KillAura=false,
-	OrbitOn=true,
+	OrbitOn=true, KillAuraRange=800,
 }
 local Window
 local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
@@ -65,7 +56,10 @@ local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
 local Cache = {
 	islands = {}, islandsRefreshed = 0,
 	summon = nil, npc = nil, enemies = nil,
+	mob = nil, mobCheckAt = 0,
+	island = 1, islandCheckAt = 0, lastOrbitEnemy = nil,
 }
+
 local function refreshIslands()
 	local now = os.clock()
 	if now - Cache.islandsRefreshed < 5 then return end
@@ -78,7 +72,6 @@ local function refreshIslands()
 	if not Cache.enemies then Cache.enemies = Workspace:FindFirstChild("Enemies") end
 end
 
--- ===== WEAPON LIST =====
 local function getBackpackTools()
 	local list = { "Auto: Melee", "Auto: Sword", "Auto: Gun", "Auto: Blox Fruit" }
 	local seen = {}
@@ -97,7 +90,6 @@ local function getBackpackTools()
 	return list
 end
 
--- ===== HELPERS =====
 local function getCFrameOf(obj)
 	if not obj then return nil end
 	if obj:IsA("BasePart") then return obj.CFrame end
@@ -120,15 +112,20 @@ local function getCFrameOf(obj)
 	return nil
 end
 
-local function checkMobInRaid(radius)
+local function checkMobInRaid()
+	local now = os.clock()
+	if now - Cache.mobCheckAt < 0.3 then return Cache.mob end
+	Cache.mobCheckAt = now
+
 	local char = LocalPlayer.Character
-	if not char then return nil end
+	if not char then Cache.mob = nil; return nil end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return nil end
+	if not hrp then Cache.mob = nil; return nil end
 	refreshIslands()
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
-	if not enemies then return nil end
-	radius = radius or State.RaidMobRadius
+	if not enemies then Cache.mob = nil; return nil end
+
+	local radius = State.RaidMobRadius
 	local best, bestD2 = nil, radius*radius
 	local hp = hrp.Position
 	for _, e in ipairs(enemies:GetChildren()) do
@@ -139,6 +136,7 @@ local function checkMobInRaid(radius)
 			if d2 <= bestD2 then bestD2 = d2; best = e end
 		end
 	end
+	Cache.mob = best
 	return best
 end
 
@@ -163,24 +161,24 @@ local function checkFruitInventory()
 	return false
 end
 
--- ===== DETECT ISLAND =====
+-- DETECT ISLAND (không cache)
 local function detectIsland()
 	refreshIslands()
 	local char = LocalPlayer.Character
-	if not char then return State.IslandIndex end
+	if not char then return Cache.island end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return State.IslandIndex end
+	if not hrp then return Cache.island end
 	local hp = hrp.Position
 	for i = 5, 1, -1 do
 		local isl = Cache.islands[i]
 		if isl and isl:IsA("BasePart") then
-			if (isl.Position - hp).Magnitude <= 300 then State.IslandIndex = i; return i end
+			if (isl.Position - hp).Magnitude <= 300 then Cache.island = i; return i end
 		end
 	end
-	return State.IslandIndex
+	return Cache.island
 end
 
--- ===== KILL AURA =====
+-- KILL AURA (range 800)
 local function killAuraTick()
 	if not State.KillAura then return end
 	local char = LocalPlayer.Character
@@ -190,10 +188,14 @@ local function killAuraTick()
 	local enemies = Cache.enemies or Workspace:FindFirstChild("Enemies")
 	if not enemies then return end
 	local hp = hrp.Position
+	local range = State.KillAuraRange
+	local range2 = range * range
 	for _, e in ipairs(enemies:GetChildren()) do
 		if hasParts(e) and e.Humanoid.Health > 0 then
 			local ehrp = e.HumanoidRootPart
-			if (ehrp.Position - hp).Magnitude <= 300 then
+			local ep = ehrp.Position
+			local dx, dy, dz = ep.X-hp.X, ep.Y-hp.Y, ep.Z-hp.Z
+			if (dx*dx + dy*dy + dz*dz) <= range2 then
 				pcall(function()
 					e.Humanoid.Health = 0
 					e.Humanoid:ChangeState(14)
@@ -210,7 +212,6 @@ local function killAuraTick()
 	end
 end
 
--- ===== DESTROY LAVA =====
 local function destroyLavaPass()
 	local toDestroy = {}
 	local function scan(parent, depth)
@@ -227,7 +228,6 @@ local function destroyLavaPass()
 	for i = 1, #toDestroy do pcall(function() toDestroy[i]:Destroy() end) end
 end
 
--- ===== SUMMON / NPC =====
 local function findRaidSummon()
 	if Cache.summon and Cache.summon.Parent then return Cache.summon end
 	local map = Workspace:FindFirstChild("Map")
@@ -324,7 +324,6 @@ local function findRaidNpc()
 	return Cache.npc
 end
 
--- ===== BUY / START =====
 local function tryBuyChipRemotes(chipName)
 	pcall(function() invoke("RaidsNpc","Select",chipName) end); task.wait(0.5)
 	if checkBalo("Special Microchip") then return true end
@@ -357,7 +356,6 @@ local function startRaidFlow()
 	return false
 end
 
--- ===== AUTO UNSTORE =====
 local FRUIT_PRICES = {
 	Rocket=5000, Spin=3000, Chop=30000, Spring=60000, Bomb=80000,
 	Smoke=100000, Spike=180000, Flame=250000, Ice=350000, Sand=420000,
@@ -373,9 +371,9 @@ local function isFruitUnder1M(item)
 	return false
 end
 
--- ===== CLEANUP =====
 local function cleanup()
 	pcall(function()
+		Cache.lastOrbitEnemy = nil
 		if getgenv().StopOrbit then getgenv().StopOrbit() end
 		if getgenv().Tween then getgenv().Tween.alive = false end
 		local c = LocalPlayer.Character
@@ -430,9 +428,17 @@ task.spawn(function()
 	end
 end)
 
+-- KillAura + Auto detect island 5 để bật KillAura liền
 task.spawn(function()
-	while task.wait(0.3) do
+	while task.wait(0.2) do
 		pcall(function()
+			if State.AutoRaid and isRaidRunning() then
+				local isl = detectIsland()
+				if isl == 5 then State.KillAura = true
+				else State.KillAura = false end
+			else
+				State.KillAura = false
+			end
 			if State.KillAura then killAuraTick() end
 		end)
 	end
@@ -444,42 +450,62 @@ task.spawn(function()
 	end
 end)
 
--- AUTO RAID LOOP
+-- doM1 loop (chỉ chạy khi island != 5)
 task.spawn(function()
-	while task.wait(0.15) do
+	while task.wait(0.10) do
+		pcall(function()
+			if not State.AutoRaid then return end
+			if not isRaidRunning() then return end
+			if detectIsland() == 5 then return end
+			local mob = Cache.mob
+			if mob and hasParts(mob) and mob.Humanoid.Health > 0 then
+				getgenv().doM1(State.AttackRange)
+			end
+		end)
+	end
+end)
+
+-- AUTO RAID LOOP 0.30s
+task.spawn(function()
+	while task.wait(0.30) do
 		pcall(function()
 			if not State.AutoRaid then
-				State.KillAura = false
 				if getgenv().StopOrbit then getgenv().StopOrbit() end
+				Cache.lastOrbitEnemy = nil
 				if Window then Window:SetStatus("Idle", false) end
 				return
 			end
 			if not isRaidRunning() then
-				State.KillAura = false
 				if getgenv().StopOrbit then getgenv().StopOrbit() end
+				Cache.lastOrbitEnemy = nil
 				if Window then Window:SetStatus("Auto Raid", true) end
 				return
 			end
 			if Window then Window:SetStatus("Raiding", true) end
 
 			local island = detectIsland()
-			State.KillAura = (island == 5)
+			if island == 5 then
+				-- Island 5: STOP orbit, chỉ KillAura
+				if getgenv().StopOrbit then getgenv().StopOrbit() end
+				Cache.lastOrbitEnemy = nil
+				return
+			end
 
-			local mob = checkMobInRaid(State.RaidMobRadius)
+			local mob = checkMobInRaid()
 			if mob then
-				if island == 5 then
-					if State.OrbitOn then getgenv().OrbitEnemy(mob, State.FollowHeight, State.OrbitRadius) end
-					return -- killaura lo damage
-				end
 				getgenv().equipWeapon(State.SelectWeapon)
 				getgenv().autoHaki()
 				if State.OrbitOn then
-					getgenv().OrbitEnemy(mob, State.FollowHeight, State.OrbitRadius)
+					if Cache.lastOrbitEnemy ~= mob then
+						getgenv().OrbitEnemy(mob, State.FollowHeight, State.OrbitRadius)
+						Cache.lastOrbitEnemy = mob
+					end
 				else
 					getgenv().PlayMove(mob.HumanoidRootPart.CFrame * CFrame.new(0, State.FollowHeight, 0))
+					Cache.lastOrbitEnemy = nil
 				end
-				getgenv().doM1(State.AttackRange)
 			else
+				Cache.lastOrbitEnemy = nil
 				refreshIslands()
 				for i = 5, 1, -1 do
 					local isl = Cache.islands[i]
@@ -493,7 +519,6 @@ task.spawn(function()
 	end
 end)
 
--- ===== ANTI AFK =====
 LocalPlayer.Idled:Connect(function()
 	VirtualUser:Button2Down(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
 	task.wait(300)
@@ -509,7 +534,7 @@ Window = UI:CreateWindow({ Title = "Haikyuu Raid", Width = 540, Height = 470 })
 Window:SetStatus("Idle", false)
 Window.ScreenGui.Destroying:Connect(cleanup)
 
-local RaidTab = Window:CreateTab("Raid")
+local RaidTab   = Window:CreateTab("Raid")
 local ConfigTab = Window:CreateTab("Settings")
 
 local raidSec = RaidTab:CreateSection("Auto Raid")
@@ -567,6 +592,6 @@ cfgSec:CreateButton({ Name="Force Stop (Reset Character)", Callback=function()
 	cleanup()
 	print("[Raid] Forced stop.")
 end })
-cfgSec:CreateLabel({ Text = "v14: Orbit quanh quái (bay vòng, giữ Y), không dính cứng vào đầu quái. KillAura chỉ Island 5. PlayMove + OrbitEnemy gọi từ 02_Tween.lua (URL)." })
+cfgSec:CreateLabel({ Text = "v17: Island 5 auto KillAura ngay khi vào đảo (không cần bật lại), KillAura range 800 studs. Orbit dùng Lerp mượt (SPEED 300, ORBIT_SPEED 2.5). detectIsland không cache." })
 
-print("[Haikyuu-raid] v14 loaded | PlaceId: "..tostring(game.PlaceId))
+print("[Haikyuu-raid] v17 loaded | PlaceId: "..tostring(game.PlaceId))
