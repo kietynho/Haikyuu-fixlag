@@ -1,6 +1,6 @@
 --[[
 ========================================================
-    Raid-UI.lua — v4 (macOS + Fragment + Fruit > 1M + Liquid Glass)
+    Raid-UI.lua — v5 (macOS + resize grip + full close + Fragment + Fruit > 1M + Liquid Glass)
     API:
       UI:CreateWindow({Title, Width, Height})
       Window:CreateTab(name)
@@ -400,7 +400,15 @@ function Library:CreateWindow(cfg)
 		return b
 	end
 
-	dotBtn(14, Theme.AccentRed, function() sg:Destroy() end)
+	dotBtn(14, Theme.AccentRed, function()
+		-- full destroy: cleanup + xóa ScreenGui + clear getgenv
+		pcall(function()
+			if window and window.OnClose then window.OnClose() end
+			if _G.HaikyuuRaidCleanup then _G.HaikyuuRaidCleanup() end
+		end)
+		sg:Destroy()
+		getgenv().HaikyuuRaidUI = nil
+	end)
 	dotBtn(32, Theme.AccentYellow, function() if window then window:SetMinimized(true) end end)
 	dotBtn(50, Theme.AccentGreen, function()
 		main.Size = UDim2.fromOffset(math.floor(width * 1.25), math.floor(height * 1.25))
@@ -717,6 +725,81 @@ function Library:CreateWindow(cfg)
 				startPos.Y.Scale,
 				startPos.Y.Offset + delta.Y
 			)
+		end
+	end)
+
+	-- ===== RESIZE HANDLE (bottom-right) =====
+	local MIN_W, MIN_H = 420, 300
+	local resizing = false
+	local resizeStart, resizeSize
+
+	local resizeGrip = inst("TextButton", {
+		Name = "ResizeGrip",
+		Parent = main,
+		Size = UDim2.fromOffset(18, 18),
+		Position = UDim2.new(1, -18, 1, -18),
+		BackgroundColor3 = Color3.fromRGB(80, 80, 90),
+		BackgroundTransparency = 0.35,
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 50,
+	})
+	addCorner(resizeGrip, 4)
+	-- diagonal visual lines
+	local line1 = inst("Frame", {
+		Parent = resizeGrip,
+		Size = UDim2.new(0, 10, 0, 1),
+		Position = UDim2.new(1, -12, 1, -6),
+		BackgroundColor3 = Color3.fromRGB(200, 200, 210),
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		ZIndex = 51,
+		Rotation = -45,
+	})
+	local line2 = inst("Frame", {
+		Parent = resizeGrip,
+		Size = UDim2.new(0, 6, 0, 1),
+		Position = UDim2.new(1, -9, 1, -4),
+		BackgroundColor3 = Color3.fromRGB(200, 200, 210),
+		BackgroundTransparency = 0.45,
+		BorderSizePixel = 0,
+		ZIndex = 51,
+		Rotation = -45,
+	})
+
+	resizeGrip.MouseEnter:Connect(function()
+		tween(resizeGrip, TweenInfo.new(0.12), { BackgroundTransparency = 0.1 })
+	end)
+	resizeGrip.MouseLeave:Connect(function()
+		if not resizing then
+			tween(resizeGrip, TweenInfo.new(0.12), { BackgroundTransparency = 0.35 })
+		end
+	end)
+
+	resizeGrip.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			resizeStart = input.Position
+			resizeSize = main.AbsoluteSize
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					resizing = false
+					tween(resizeGrip, TweenInfo.new(0.12), { BackgroundTransparency = 0.35 })
+				end
+			end)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - resizeStart
+			local newW = math.max(MIN_W, math.floor(resizeSize.X + delta.X))
+			local newH = math.max(MIN_H, math.floor(resizeSize.Y + delta.Y))
+			main.Size = UDim2.fromOffset(newW, newH)
+			-- keep tracked width/height in sync for green maximize-ish
+			width = newW
+			height = newH
 		end
 	end)
 
