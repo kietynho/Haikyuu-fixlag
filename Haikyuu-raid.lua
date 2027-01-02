@@ -1,27 +1,22 @@
 --[[
-    Haikyuu-raid.lua — v21 fixed
-    - Load Raid-UI.lua (macOS style + Fragments + Fruits > 1M + Liquid Glass)
-    - Load 02_Tween.lua (PlayMove + Orbit)
-    - Load 01_FastAttacks.lua (doM1 / equipWeapon / autoHaki / setAutoHaki)
-    - Auto Raid / Buy Chip / Start Raid / Awakening / Unstore <=1M
-    - KillAura Island 5 range 2000, Orbit mượt, Destroy Lava bật mặc định
-    - FIX: Window:AddModeToggle (colon) + giữ reference switch thật
+    Haikyuu-raid.lua — v21.2
+    - Load Raid-UI.lua FIRST (separate file, shared for other modules)
+    - Then this file
+    - FIX: Window:AddModeToggle (colon) + ModeToggles refs
+    - UI load no longer hits dead GitHub if already in getgenv
 --]]
 
-local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/Raid-UI.lua"
-local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/02_Tween.lua"
-local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/01_FastAttacks.lua"
+local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
+local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
+local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
 
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
-	local ok, res = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
-	if ok and res then
-		UI = res
-		getgenv().HaikyuuRaidUI = UI
-	else
-		warn("[Raid] UI fail: " .. tostring(res))
-		return
-	end
+	-- GitHub raw is 404. Run Raid-UI.lua first so getgenv().HaikyuuRaidUI is set.
+	-- (UI is kept separate so other modules can reuse it)
+	warn("[Raid] UI not found in getgenv().HaikyuuRaidUI")
+	warn("[Raid] → Execute Raid-UI.lua first, then re-run this script")
+	return
 end
 
 if not getgenv().PlayMove then
@@ -61,7 +56,7 @@ local State = {
 	OrbitOn=true, KillAuraRange=2000, IslandTweenSpeed=600,
 }
 local Window
-local ModeToggles = {}  -- giữ reference switch thật
+local ModeToggles = {}
 
 local Cache = {
 	islands = {}, islandsRefreshed = 0,
@@ -561,7 +556,6 @@ Window.ScreenGui.Destroying:Connect(cleanup)
 
 Window:CreateTab("Raid")
 
--- FIX: dùng colon :AddModeToggle + lưu reference
 ModeToggles.AutoRaid = Window:AddModeToggle("Auto Raid", false, function(v)
 	State.AutoRaid = v
 	if not v then cleanup() end
@@ -651,7 +645,6 @@ local cfgSec = ConfigTab:CreateSection("Tween & Safety")
 cfgSec:CreateButton({
 	Name = "Force Stop (Reset Character)",
 	Callback = function()
-		-- tắt state + tắt visual toggle
 		if ModeToggles.AutoBuyChip then ModeToggles.AutoBuyChip:Set(false) end
 		if ModeToggles.AutoStartRaid then ModeToggles.AutoStartRaid:Set(false) end
 		if ModeToggles.AutoRaid then ModeToggles.AutoRaid:Set(false) end
@@ -660,7 +653,7 @@ cfgSec:CreateButton({
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "v21 fixed: dùng :AddModeToggle (colon). Fragments live, Fruits > 1M, Liquid Glass. Bay đảo 600, gần quái 180/Orbit, KillAura 2000 Island 5, Destroy Lava mặc định.",
+	Text = "v21.2: UI riêng (chạy Raid-UI.lua trước). :AddModeToggle fix. Fragments live, Fruits >1M, Liquid Glass. KillAura 2000 Island 5, Destroy Lava mặc định.",
 })
 
-print("[Haikyuu-raid] v21 fixed loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v21 loaded | PlaceId: " .. tostring(game.PlaceId))
