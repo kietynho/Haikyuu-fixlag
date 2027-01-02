@@ -1,15 +1,16 @@
 --[[
-    Haikyuu-raid.lua — v21
+    Haikyuu-raid.lua — v21 fixed
     - Load Raid-UI.lua (macOS style + Fragments + Fruits > 1M + Liquid Glass)
     - Load 02_Tween.lua (PlayMove + Orbit)
     - Load 01_FastAttacks.lua (doM1 / equipWeapon / autoHaki / setAutoHaki)
     - Auto Raid / Buy Chip / Start Raid / Awakening / Unstore <=1M
     - KillAura Island 5 range 2000, Orbit mượt, Destroy Lava bật mặc định
+    - FIX: Window:AddModeToggle (colon) + giữ reference switch thật
 --]]
 
-local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/Raid-UI.lua"
-local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/02_Tween.lua"
-local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-fixlag/refs/heads/main/01_FastAttacks.lua"
+local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/Raid-UI.lua"
+local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/02_Tween.lua"
+local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/01_FastAttacks.lua"
 
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
@@ -60,7 +61,7 @@ local State = {
 	OrbitOn=true, KillAuraRange=2000, IslandTweenSpeed=600,
 }
 local Window
-local toggleAutoBuy, toggleAutoStart, toggleAutoRaid
+local ModeToggles = {}  -- giữ reference switch thật
 
 local Cache = {
 	islands = {}, islandsRefreshed = 0,
@@ -560,20 +561,29 @@ Window.ScreenGui.Destroying:Connect(cleanup)
 
 Window:CreateTab("Raid")
 
-Window.AddModeToggle("Auto Raid", false, function(v)
+-- FIX: dùng colon :AddModeToggle + lưu reference
+ModeToggles.AutoRaid = Window:AddModeToggle("Auto Raid", false, function(v)
 	State.AutoRaid = v
 	if not v then cleanup() end
 end)
-Window.AddModeToggle("Auto Buy Chip", false, function(v) State.AutoBuyChip = v end)
-Window.AddModeToggle("Auto Start Raid", false, function(v) State.AutoStartRaid = v end)
-Window.AddModeToggle("Destroy Lava", true, function(v) State.DestroyLava = v end)
-Window.AddModeToggle("Orbit quanh quái", true, function(v) State.OrbitOn = v end)
-Window.AddModeToggle("Auto Awakening", false, function(v) State.AutoAwakening = v end)
-Window.AddModeToggle("Auto Unstore <=1M", false, function(v) State.AutoUnstore = v end)
-
-toggleAutoRaid = { Set = function(self, v) State.AutoRaid = v; if not v then cleanup() end end }
-toggleAutoBuy = { Set = function(self, v) State.AutoBuyChip = v end }
-toggleAutoStart = { Set = function(self, v) State.AutoStartRaid = v end }
+ModeToggles.AutoBuyChip = Window:AddModeToggle("Auto Buy Chip", false, function(v)
+	State.AutoBuyChip = v
+end)
+ModeToggles.AutoStartRaid = Window:AddModeToggle("Auto Start Raid", false, function(v)
+	State.AutoStartRaid = v
+end)
+ModeToggles.DestroyLava = Window:AddModeToggle("Destroy Lava", true, function(v)
+	State.DestroyLava = v
+end)
+ModeToggles.Orbit = Window:AddModeToggle("Orbit quanh quái", true, function(v)
+	State.OrbitOn = v
+end)
+ModeToggles.AutoAwakening = Window:AddModeToggle("Auto Awakening", false, function(v)
+	State.AutoAwakening = v
+end)
+ModeToggles.AutoUnstore = Window:AddModeToggle("Auto Unstore <=1M", false, function(v)
+	State.AutoUnstore = v
+end)
 
 local ConfigTab = Window:CreateTab("Settings")
 
@@ -641,15 +651,16 @@ local cfgSec = ConfigTab:CreateSection("Tween & Safety")
 cfgSec:CreateButton({
 	Name = "Force Stop (Reset Character)",
 	Callback = function()
-		if toggleAutoBuy then toggleAutoBuy:Set(false) end
-		if toggleAutoStart then toggleAutoStart:Set(false) end
-		if toggleAutoRaid then toggleAutoRaid:Set(false) end
+		-- tắt state + tắt visual toggle
+		if ModeToggles.AutoBuyChip then ModeToggles.AutoBuyChip:Set(false) end
+		if ModeToggles.AutoStartRaid then ModeToggles.AutoStartRaid:Set(false) end
+		if ModeToggles.AutoRaid then ModeToggles.AutoRaid:Set(false) end
 		cleanup()
 		print("[Raid] Forced stop.")
 	end,
 })
 cfgSec:CreateLabel({
-	Text = "v21: Tách UI thành file riêng (Raid-UI.lua). Fragments live, Fruits > 1M, Liquid Glass toggle. Bay đảo 600, gần quái 180/Orbit, KillAura 2000 ở Island 5, Destroy Lava bật mặc định.",
+	Text = "v21 fixed: dùng :AddModeToggle (colon). Fragments live, Fruits > 1M, Liquid Glass. Bay đảo 600, gần quái 180/Orbit, KillAura 2000 Island 5, Destroy Lava mặc định.",
 })
 
-print("[Haikyuu-raid] v21 loaded | PlaceId: " .. tostring(game.PlaceId))
+print("[Haikyuu-raid] v21 fixed loaded | PlaceId: " .. tostring(game.PlaceId))
