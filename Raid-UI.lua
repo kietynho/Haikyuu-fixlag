@@ -512,7 +512,7 @@ function Library:CreateWindow(cfg)
 	})
 
 	task.spawn(function()
-		while task.wait(0.5) do
+		while task.wait(1.0) do
 			pcall(function()
 				local lp = Players.LocalPlayer
 				local data = lp and lp:FindFirstChild("Data")
