@@ -7,9 +7,9 @@
     - v22: giảm FPS drop (throttle, cache, chỉ chạy nặng khi cần)
 ]]
 
-local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/Raid-UI.lua"
-local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/02_Tween.lua"
-local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Flag/refs/heads/main/01_FastAttacks.lua"
+local UI_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Hub/refs/heads/main/Raid-UI.lua"
+local TW_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Hub/refs/heads/main/02_Tween.lua"
+local FA_URL = "https://raw.githubusercontent.com/kietynho/Haikyuu-Hub/refs/heads/main/01_FastAttacks.lua"
 
 local UI = getgenv().HaikyuuRaidUI
 if not UI then
